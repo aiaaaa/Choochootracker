@@ -42,7 +42,35 @@ enum class InstrumentType : uint8_t {
   SQ80ESQ = 28, // Reserved even in builds without the experimental engine.
   Monk = 29,
   SoundFont = 30, // Preserve installed SQ80 and Monk song identities.
+  AudioIn = 31,
+  Layer = 32,
   totalCount,
+};
+
+constexpr int INSTRUMENT_LAYER_COUNT = 3;
+
+struct InstrumentLayerEntry {
+  uint8_t instrument; // Project slot, or EMPTY_VALUE_8.
+  uint8_t transpose;  // 0..255 quadratic control, 0x80 is zero cents.
+  uint8_t volume;
+};
+
+struct InstrumentLayer {
+  InstrumentLayerEntry entries[INSTRUMENT_LAYER_COUNT];
+};
+
+inline int instrumentLayerTransposeCents(uint8_t value) {
+  const int delta = (int)value - 128;
+  if (!delta) return 0;
+  const int scale = delta < 0 ? 128 : 127;
+  const int magnitude = delta < 0 ? -delta : delta;
+  int cents = (2400 * magnitude * magnitude + scale * scale / 2) / (scale * scale);
+  if (cents >= 100) cents = ((cents + 50) / 100) * 100;
+  return delta < 0 ? -cents : cents;
+}
+
+enum class InstrumentAudioInputSource : uint8_t {
+  external = 0, track1, track2, track3, track4, track5, track6, track7, track8
 };
 
 enum class ModulationType : uint8_t {
@@ -254,11 +282,12 @@ struct InstrumentAYSample {
 
 struct InstrumentVoicePostSettings {
   uint8_t filterEnabled;
-  uint8_t filterCharacter; // 0: off, 1: clean, 2: classic, 3: aggressive, 4: acid
+  uint8_t filterCharacter; // 0: off, 1: clean, 2: classic, 3: aggro, 4: acid, 5: roar, 6: snarl; legacy 7 plays as snarl
   uint8_t filterMode;
   uint8_t filterSlope24dB;
   uint16_t filterCutoffHz;
   uint8_t filterResonance;
+  uint8_t filterColor;
   uint8_t attack;
   uint8_t decay;
   uint8_t sustain;
@@ -272,7 +301,7 @@ struct InstrumentBraids : InstrumentVoicePostSettings {
   uint16_t color;
 };
 
-enum class AChChidWave : uint8_t { square, saw, braids };
+enum class AChChidWave : uint8_t { square, saw, braids, sid };
 struct InstrumentAChChid {
   AChChidWave wave;
   int8_t fineTune;
@@ -280,6 +309,8 @@ struct InstrumentAChChid {
   uint16_t timbre;
   uint16_t color;
   uint8_t saturation;
+  uint8_t sidShape;
+  uint16_t sidPulseWidth;
   uint16_t cutoff;
   uint8_t resonance;
   uint8_t envMod;
@@ -320,7 +351,7 @@ struct InstrumentMME : InstrumentVoicePostSettings {
   uint8_t shaper;
 };
 
-enum class SinteredModel : uint8_t { knot, shard, burst, comb, logic, melt, totalCount };
+enum class SinteredModel : uint8_t { knot, shard, burst, comb, logic, melt, squall, totalCount };
 struct InstrumentSintered : InstrumentVoicePostSettings {
   SinteredModel model;
   uint8_t decay;
@@ -355,7 +386,12 @@ struct InstrumentSample : InstrumentVoicePostSettings {
   uint16_t speedPercent;
   uint8_t start;
   uint8_t end;
-  uint8_t loopMode; // 0: off, 1: loop, 2: ping-pong
+  uint8_t loopMode; // 0: off, 1: loop, 2: loop X-fade, 3: ping-pong, 4: ping-pong X-fade
+  // Loop start marker, 0-255 normalized like start/end. Where the loop wraps
+  // back to when a loop mode is active (instrument loopMode != 0 or SPL >= 02).
+  // Inert otherwise; 0 means the loop wraps to the Region START, which keeps
+  // old projects bit-identical.
+  uint8_t loopStart;
   // Slice sentinel (see sample_voice.h): 0 off, 1..64 EQUAL, 65..128 AUTO,
   // 129..192 LAZY (value - 64/128 is the slice count).
   uint8_t slice;
@@ -555,6 +591,27 @@ union InstrumentChipData {
   InstrumentMonk monk;
   InstrumentSintered sintered;
   InstrumentMidi midi;
+  InstrumentVoicePostSettings audioIn;
+  InstrumentLayer layer;
+};
+
+// A project has a pool of three-band EQs, and an instrument can use one of
+// them. It runs on the track the instrument plays on, before the track's
+// insert effects. Several instruments can share an EQ.
+#define INSTRUMENT_EQ_BANDS 3
+#define PROJECT_EQ_BANKS 128
+#define PROJECT_MASTER_EQ_BANK 0xFE
+enum class EQShape : uint8_t { off, lowCut, lowShelf, bell, highShelf, highCut, totalCount };
+
+struct InstrumentEQBand {
+  EQShape shape;
+  uint16_t frequency;  // Hz
+  int8_t gain;         // half decibels
+  uint8_t q;           // Q = 2^((q - 48) / 12): 42 is 0.71, 48 is 1.0
+};
+
+struct InstrumentEQ {
+  InstrumentEQBand bands[INSTRUMENT_EQ_BANDS];
 };
 
 struct Instrument {
@@ -564,7 +621,10 @@ struct Instrument {
   uint8_t transposeEnabled;
   uint8_t volume;
   uint8_t pan;
+  uint8_t eq;  // index into Project::eqBanks, or EMPTY_VALUE_8 for none
   Modulation modulation[4];
+  // Audio Input only: 0 = external live input, 1..8 = internal track 1..8.
+  InstrumentAudioInputSource audioInputSource;
   InstrumentChipData chip;
 };
 
@@ -579,8 +639,8 @@ struct InstrumentFunctions {
 
 // This is metadata, not an audio abstraction: renderers keep their typed
 // paths while screens, validation and motion routing share this one catalogue.
-enum class InstrumentCategory : uint8_t { none, chip, sample, synth, drums, midi, fm };
-enum class InstrumentScreenKind : uint8_t { none, ay1, ay2, aySample, braids, sample, scwf, byowtbl, plaits, achchid, drumSynth, mme, sintered, midi, opll, opl, simpleChip, dx7, sq80, monk, soundfont };
+enum class InstrumentCategory : uint8_t { none, chip, sample, synth, drums, utility, fm };
+enum class InstrumentScreenKind : uint8_t { none, ay1, ay2, aySample, braids, sample, scwf, byowtbl, plaits, achchid, drumSynth, mme, sintered, midi, opll, opl, simpleChip, dx7, sq80, monk, soundfont, audioIn, layer };
 enum class InstrumentMotionValue : uint8_t { raw, speed, cutoff };
 
 static constexpr FXId instrumentNoFX = FX_ID_EMPTY;
@@ -636,6 +696,7 @@ int instrumentCCDestinationValue(const Instrument* instrument, int destination, 
 int instrumentSetCCDestination(Instrument* instrument, int destination, uint8_t cc);
 int instrumentFXAvailable(InstrumentType type, FXId fx);
 int instrumentFXAvailableForInstrument(const Instrument* instrument, FXId fx);
+int instrumentFXAvailableInProject(const Project* project, uint8_t instrument, FXId fx);
 int instrumentModDestinationAvailable(const Instrument* instrument, int destination);
 int drumSynthMacroUsed(DrumSynthEngine engine, int macro);
 InstrumentVoicePostSettings* instrumentVoicePostSettings(Instrument* instrument);
@@ -648,6 +709,7 @@ inline int fmBrightnessToByte(int v) { return v<=0 ? ((v+63)*128+31)/63 : 128+(v
 int instrumentNativeControlValue(const Instrument* instrument, int generic);
 const char* instrumentModDestinationName(InstrumentType type, int destination);
 const char* instrumentModDestinationNameForInstrument(const Instrument* instrument, int destination);
+const char* instrumentCCDestinationName(const Instrument* instrument, int destination);
 int instrumentModDestinationMax(InstrumentType type);
 int instrumentGenericModDestination(InstrumentType type, int destination);
 int modulationIsLiveStick(ModulationType type);

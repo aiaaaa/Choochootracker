@@ -272,20 +272,32 @@ int timerFunctionAY(SoundChip* chipBase, void* userdata) {
   SoundChip* chip = chipBase;
   PlaybackState* state = &chipNomadState->playbackState;
 
-  // Find chip index by scanning the chips array
+  // Find either a physical tracker chip or a virtual Layer AY lane.
   int chipIdx = -1;
+  int layerOwner = -1;
   for (int i = 0; i < PROJECT_MAX_CHIPS; i++) {
     if (chipNomadState->chips[i] == chipBase) {
       chipIdx = i;
       break;
     }
   }
-  if (chipIdx < 0) return 0;
+  if (chipIdx < 0) {
+    for (int owner = PROJECT_MAX_TRACKS; owner < PROJECT_MAX_VOICE_OWNERS; ++owner) {
+      if (chipNomadState->layerAYChips[owner] == chipBase) {
+        layerOwner = owner;
+        break;
+      }
+    }
+  }
+  if (chipIdx < 0 && layerOwner < 0) return 0;
 
-  int firstTrack = chipIdx;
+  int firstTrack = layerOwner >= 0
+    ? (layerOwner - PROJECT_MAX_TRACKS) / INSTRUMENT_LAYER_COUNT : chipIdx;
 
   for (int ch = 0; ch < 1; ch++) {
-    PlaybackTrackState* track = &state->tracks[firstTrack];
+    PlaybackTrackState* track = layerOwner >= 0
+      ? &state->layerTracks[firstTrack][(layerOwner - PROJECT_MAX_TRACKS) % INSTRUMENT_LAYER_COUNT]
+      : &state->tracks[firstTrack];
     if (track->note.instrument == EMPTY_VALUE_8) continue; // No instrument, skip
 
     Instrument *instrument = &state->p->instruments[track->note.instrument];
@@ -843,7 +855,7 @@ void outputRegistersAY(ChipNomadState* chipNomadState, int trackIdx, int chipIdx
         if (tableIdx != EMPTY_VALUE_8 && p->tables[tableIdx].rows[track->note.instrumentTable.rows[0]].volume != EMPTY_VALUE_8) {
           volume *= p->tables[tableIdx].rows[track->note.instrumentTable.rows[0]].volume;
         } else {
-          volume *= 15;
+          volume *= PHRASE_VOLUME_MAX;
         }
 
         // Aux table volume
@@ -851,11 +863,11 @@ void outputRegistersAY(ChipNomadState* chipNomadState, int trackIdx, int chipIdx
         if (tableIdx != EMPTY_VALUE_8 && p->tables[tableIdx].rows[track->note.auxTable.rows[0]].volume != EMPTY_VALUE_8) {
           volume *= p->tables[tableIdx].rows[track->note.auxTable.rows[0]].volume;
         } else {
-          volume *= 15;
+          volume *= PHRASE_VOLUME_MAX;
         }
 
         // Normalize volume
-        volume = volume / (15 * 15 * 15);
+        volume = volume / (15 * PHRASE_VOLUME_MAX * PHRASE_VOLUME_MAX);
 
         // Sanity limits (even though it should never happen)
         volume = clampInt(volume, 0, 15);

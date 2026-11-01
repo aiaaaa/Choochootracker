@@ -4,6 +4,7 @@
 #include "screen_audio_input.h"
 #include "../common.h"
 #include "../audio_input_manager.h"
+#include "../audio_manager.h"
 #include "../corelib/corelib_audio.h"
 #include "../monitor_display.h"
 #include "corelib_gfx.h"
@@ -24,6 +25,7 @@
 
 // Marquee state for long device names: while the cursor rests on a name
 // that does not fit the field, the full name scrolls through it.
+static bool returnToInstrument = false;
 static int marqueeDevice = -1;
 static int marqueeOffset = 0;
 static int marqueeFrameCounter = 0;
@@ -176,6 +178,30 @@ void syncArmedDevicesFromSettings(void) {
   for (int i = 0; i < wantedCount; ++i) audioInputManager.arm(wanted[i]);
 }
 
+int audioInputSetEnabled(int enabled) {
+  enabled = enabled ? 1 : 0;
+  if (enabled == appSettings.audioInputEnabled) return 0;
+  if (!enabled && audioInputManagerRecordingActive()) {
+    screenMessage(MESSAGE_TIME_ERROR, "Stop recording first");
+    return 1;
+  }
+  audioManager.pause();
+  if (enabled) {
+    appSettings.audioInputEnabled = 1;
+    audioInputManager.reconfigureRate(appSettings.audioSampleRate);
+    audioInputManager.enumerate();
+    syncArmedDevicesFromSettings();
+    audioInputManager.setMonitor(appSettings.audioInputMonitor);
+  } else {
+    audioInputManager.setMonitor(0);
+    audioInputManager.disarmAll();
+    appSettings.audioInputEnabled = 0;
+  }
+  audioManager.resume();
+  if (settingsSave()) screenMessage(MESSAGE_TIME_ERROR, "Could not save audio setting");
+  return 0;
+}
+
 static int onEdit(int col, int row, CellEditAction action);
 
 static int isCellValid(int col, int row) {
@@ -219,9 +245,12 @@ static int onEdit(int col, int row, CellEditAction action) {
       return 1;
     } else if (col == 1) {
       // Refresh: restart the SDL audio subsystem for hot-plugged devices.
+      audioInputManagerStopRecording();
       audioInputManager.disarmAll();
-      audioInputCleanup();
-      audioInputRefreshDevices();
+      if (!audioManager.refreshDevices || audioManager.refreshDevices()) {
+        screenMessage(MESSAGE_TIME_ERROR, "Audio refresh failed");
+        return 1;
+      }
       audioInputManager.enumerate();
       syncArmedDevicesFromSettings();
       screenFullRedraw(&screenAudioInputData);
@@ -251,10 +280,14 @@ static int onEdit(int col, int row, CellEditAction action) {
 
 
 static void setup(int input) {
+  returnToInstrument = input == AUDIO_INPUT_FROM_INSTRUMENT;
   screenAudioInputData.cursorRow = 0;
   screenAudioInputData.cursorCol = 0;
-  audioInputManager.enumerate();
-  syncArmedDevicesFromSettings();
+  if (!appSettings.audioInputEnabled) audioInputSetEnabled(1);
+  else {
+    audioInputManager.enumerate();
+    syncArmedDevicesFromSettings();
+  }
 }
 
 static void fullRedraw(void) {
@@ -329,7 +362,7 @@ static void draw(void) {
 
 static int audioInputScreenInput(int isKeyDown, int keys, int taps) {
   if (keys == keyOpt) {
-    screenSetup(&screenAudioSettings, 0);
+    screenSetup(returnToInstrument ? &screenInstrument : &screenAudioSettings, returnToInstrument ? -1 : 0);
     return 1;
   }
   // The meter column is display-only: horizontal moves step over it

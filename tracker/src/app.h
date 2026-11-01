@@ -10,6 +10,9 @@ extern "C" {
 #include "corelib/corelib_input.h"
 
 void appSetup(void);
+int appHasProject(void);
+int appContinueProject(void);
+void appActivateProject(void);
 void appCleanup(void);
 #ifdef CHOOCHOO_EXPERIMENTAL_MOD_LUCKY
 void appModLuckyImported(void);
@@ -20,6 +23,7 @@ void appOnEvent(MainLoopEventData eventData);
 // Drop held-button state after changing the input mapping. A key-up event may
 // otherwise resolve through the new mapping instead of the old one.
 void appResetInputState(void);
+void appResetBatteryInfo(void);
 // The physical input currently being dispatched to the active screen.
 InputCode appCurrentInput(void);
 // Whether another tap of this button would still extend its multi-tap count.

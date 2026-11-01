@@ -2,6 +2,7 @@
 #include "project.h"
 #include "synth/drum_synth_voice.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -55,6 +56,28 @@ TEST_CASE("DrumSynth cowbell FM changes the generated waveform") {
   CHECK(difference > 1.0);
 }
 
+TEST_CASE("DrumSynth render is stable across callback block sizes") {
+  for (int engine = 0; engine < (int)DrumSynthEngine::totalCount; ++engine) {
+    InstrumentDrumSynth instrument = {};
+    instrument.engine = (DrumSynthEngine)engine; instrument.decay = 220;
+    instrument.tone = 180; instrument.sweep = 170; instrument.noise = 150;
+    instrument.fm = 140; instrument.drive = 190;
+    DrumSynthVoice whole, chunked; whole.init(48000); chunked.init(48000);
+    whole.configure(&instrument, 6000, 1, 20000, 0);
+    chunked.configure(&instrument, 6000, 1, 20000, 0);
+    whole.noteOn(); chunked.noteOn();
+    std::vector<float> a(4096), b(4096);
+    whole.render(a.data(), a.size());
+    for (size_t offset = 0; offset < b.size(); offset += 128)
+      chunked.render(b.data() + offset, 128);
+    float maximumDifference = 0.0f;
+    for (size_t i = 0; i < a.size(); ++i)
+      maximumDifference = std::max(maximumDifference, std::fabs(a[i] - b[i]));
+    CAPTURE(engine); CAPTURE(maximumDifference);
+    CHECK(maximumDifference < 0.001f);
+  }
+}
+
 TEST_CASE("DrumSynth every macro changes every model") {
   for (int engine = 0; engine < (int)DrumSynthEngine::totalCount; ++engine) {
     for (int macro = 0; macro < 6; ++macro) {
@@ -87,6 +110,7 @@ TEST_CASE("DrumSynth CNI round trip preserves engine macros and filter") {
   d->engine = DrumSynthEngine::cowbell; d->decay = 91; d->tone = 44; d->sweep = 201;
   d->noise = 12; d->fm = 188; d->drive = 67; d->filterEnabled = 1;
   d->filterMode = 2; d->filterSlope24dB = 1; d->filterCutoffHz = 4321; d->filterResonance = 111;
+  d->filterColor = 209;
   const char* path = "test_drum_synth.cni";
   REQUIRE(instrumentSave(&saved, path, 0) == 0);
   REQUIRE(instrumentLoad(&loaded, path, 0) == 0);
@@ -100,4 +124,5 @@ TEST_CASE("DrumSynth CNI round trip preserves engine macros and filter") {
   CHECK(restored.filterEnabled == 1); CHECK(restored.filterMode == 2);
   CHECK(restored.filterSlope24dB == 1); CHECK(restored.filterCutoffHz == 4321);
   CHECK(restored.filterResonance == 111);
+  CHECK(restored.filterColor == 209);
 }

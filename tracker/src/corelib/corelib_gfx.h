@@ -51,6 +51,13 @@ void gfxSetFgColor(int rgb);
 void gfxSetCursorColor(int rgb);
 
 /**
+ * @brief Set how the cursor is drawn
+ *
+ * @param brackets 0 for a line under the field, 1 for corner brackets
+ */
+void gfxSetCursorBrackets(int brackets);
+
+/**
  * @brief Set background color
  *
  * @param rgb
@@ -75,6 +82,8 @@ int gfxGetContentRowOffset(void);
 
 void gfxClearRect(int x, int y, int w, int h);
 void gfxCursor(int x, int y, int w);
+// Position and width of the most recent gfxCursor() call, in characters.
+void gfxGetCursor(int* x, int* y, int* w);
 void gfxRect(int x, int y, int w, int h);
 void gfxPrint(int x, int y, const char* text);
 void gfxPrintf(int x, int y, const char* format, ...);

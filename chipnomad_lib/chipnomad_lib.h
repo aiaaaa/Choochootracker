@@ -5,6 +5,7 @@
 #include "project.h"
 #include "playback.h"
 #include "synth/track_tilt.h"
+#include "synth/instrument_eq.h"
 #include "utils.h"
 #include "stop_transition.h"
 
@@ -16,6 +17,7 @@ class PlaitsVoice;
 class PlaitsAltVoice;
 class AChChidVoice;
 class DrumSynthVoice;
+class AudioInputVoice;
 class MMEVoice;
 class MonkSynthVoice;
 class SinteredVoice;
@@ -31,6 +33,8 @@ class AudioCommandQueue;
 struct PreparedInstrumentVoices;
 struct MidiRouterState;
 class AudioMonitor;
+
+constexpr int VOICE_OWNER_COUNT = PROJECT_MAX_VOICE_OWNERS;
 
 constexpr int VOICE_MONITOR_SAMPLES = 256;
 
@@ -50,11 +54,19 @@ struct MotionRecordEvent {
 
 // UI-facing copy of the audio state.  The callback never exposes its mutable
 // PlaybackState to the UI.
+struct PlaybackLayerStatus {
+  uint8_t instrument;
+  uint8_t liveInstrument;
+  uint8_t liveControls[liveControlCount];
+};
+
 struct PlaybackStatus {
   PlaybackTrackState tracks[PROJECT_MAX_TRACKS];
+  PlaybackLayerStatus layerTracks[PROJECT_MAX_TRACKS][INSTRUMENT_LAYER_COUNT];
   uint8_t trackEnabled[PROJECT_MAX_TRACKS];
   uint8_t isPlaying;
   uint64_t midiClockTicks;
+  uint64_t playbackTickMicros;
 };
 class MasterEffects;
 
@@ -79,6 +91,8 @@ struct ChipNomadState {
   Project audioProject;
   PlaybackState playbackState;
   SoundChip* chips[PROJECT_MAX_CHIPS];
+  // Dedicated AY instances for Layer lanes. Normal owners remain null.
+  SoundChip* layerAYChips[VOICE_OWNER_COUNT];
   int sampleRate;
   float frameSampleCounter;
   StopTransition stopTransition;
@@ -87,13 +101,24 @@ struct ChipNomadState {
   int trackClipping[PROJECT_MAX_TRACKS];
   int trackWarnings[PROJECT_MAX_TRACKS];
   TrackTilt trackTilt[PROJECT_MAX_TRACKS];
+  // The EQ of the instrument each track is playing, run on the track's insert buffer.
+  InstrumentEQFilter trackEQ[PROJECT_MAX_TRACKS];
+  uint8_t trackEQActive[PROJECT_MAX_TRACKS];
+  InstrumentEQFilter layerEQ[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  uint8_t layerEQActive[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  InstrumentEQFilter masterEQ;
+  uint8_t masterEQActive;
   InsertChain* insertChains[PROJECT_MAX_TRACKS];
   InsertChain* masterInsertChain;
   InsertAutomation masterInsertAutomation;
   uint32_t insertResetSeen[PROJECT_MAX_TRACKS];
   uint8_t insertValues[PROJECT_MAX_TRACKS][2][8];
   uint8_t insertActive[PROJECT_MAX_TRACKS];
+  uint8_t audioInputRoutedTrackMask;
   float* insertBuffer;
+  float* audioInputTrackCurrent;
+  float* audioInputTrackPrevious;
+  int audioInputTrackPreviousFrames;
   float* sidechainBuffer;
   uint8_t sidechainSourceMask, masterSidechainExcludeMask;
   float* mixBuffer;
@@ -101,45 +126,47 @@ struct ChipNomadState {
   float* delayBuffer;
   int mixBufferSize;
   int aySampleDithering;
-  BraidsVoice* braidsVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
+  BraidsVoice* braidsVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   uint8_t braidsBits, braidsDrift, braidsSignature;
   uint32_t braidsSignatureSeed;
-  SoundbankVoice* soundbankVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
-  SampleVoice* sampleVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
-  SCWFVoice* scwfVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
-  PlaitsVoice* plaitsVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
-  PlaitsAltVoice* plaitsAltVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
-  AChChidVoice* achchidVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
-  DrumSynthVoice* drumSynthVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
-  MMEVoice* mmeVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
+  SoundbankVoice* soundbankVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  AudioInputVoice* audioInputVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  SampleVoice* sampleVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  SCWFVoice* scwfVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  PlaitsVoice* plaitsVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  PlaitsAltVoice* plaitsAltVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  AChChidVoice* achchidVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  DrumSynthVoice* drumSynthVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  MMEVoice* mmeVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   MonkSynthVoice* monkPreview;
-  MonkSynthVoice* monkVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
-  OPLVoice* oplVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
+  MonkSynthVoice* monkVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  OPLVoice* oplVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   OPLVoice* oplPreview;
   FourOpVoice* fourOpPreview;
-  FourOpVoice* fourOpVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
-  SimpleChipVoice* simpleChipVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
+  FourOpVoice* fourOpVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  SimpleChipVoice* simpleChipVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   SimpleChipVoice* simpleChipPreview;
   InstrumentType chipPreviewType;
-  DX7Part* dx7Parts[PROJECT_MAX_TRACKS];
-  DX7Voice* dx7Voices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
+  uint8_t nativePreviewReady;
+  DX7Part* dx7Parts[VOICE_OWNER_COUNT];
+  DX7Voice* dx7Voices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   DX7Part* dx7Preview;
 #if CHOOCHOO_EXPERIMENTAL_SQ80ESQ
   SQ80Voice* sq80Preview;
-  SQ80Voice* sq80Voices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
+  SQ80Voice* sq80Voices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
 #endif
   SIDVoice* sidPreview;
-  SIDVoice* sidVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
+  SIDVoice* sidVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   OPLLVoice* opllPreview;
   int opllPreviewTrack;
-  OPLLVoice* opllVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
-  SinteredVoice* sinteredVoices[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES];
+  OPLLVoice* opllVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  SinteredVoice* sinteredVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   // MIDI-Out active-note tracking, Program/Bank cache, and MIDI-In routing
   // state now live behind the generic MIDI router (see midi/midi_router.h) -
   // one instance per ChipNomadState, so independent engine states (e.g. one
   // per test fixture) never share bookkeeping through a hidden global.
   MidiRouterState* midiRouter;
-  VoiceMonitor voiceMonitors[PROJECT_MAX_TRACKS];
+  VoiceMonitor voiceMonitors[VOICE_OWNER_COUNT];
   MasterEffects* masterEffects;
   AudioCommandQueue* audioCommands;
   AudioMonitor* audioMonitor;
@@ -191,6 +218,10 @@ void chipnomadQueuePlaybackStop(ChipNomadState* state);
 void chipnomadMidiPanic(ChipNomadState* state);
 int chipnomadQueuePlaybackStartSongIfStopped(ChipNomadState*, int songRow, int chainRow, int loop);
 int chipnomadQueuePlaybackStartSong(ChipNomadState* state, int songRow, int chainRow, int loop);
+// Audio-thread conditional start. Unlike checking a UI playback snapshot,
+// this remains correct when a MIDI Stop and the following Start cross the
+// UI/audio thread boundary in the same render block.
+int chipnomadQueuePlaybackStartSongIfStopped(ChipNomadState* state, int songRow, int chainRow, int loop);
 int chipnomadQueuePlaybackStartChain(ChipNomadState* state, int trackIdx, int songRow, int chainRow, int loop);
 int chipnomadQueuePlaybackStartPhrase(ChipNomadState* state, int trackIdx, int songRow, int chainRow, int loop);
 int chipnomadQueuePlaybackStartPhraseRow(ChipNomadState* state, int trackIdx, const PhraseRow* row);
@@ -209,6 +240,8 @@ int chipnomadQueueSQ80Preview(ChipNomadState*,int,const InstrumentSQ80*);
 #endif
 int chipnomadQueueMonkPreview(ChipNomadState* state, int track, const InstrumentMonk* patch);
 int chipnomadQueueSIDPreview(ChipNomadState* state,int track,const InstrumentSID* patch);
+// Native preview starts lazily initialize DSP on the calling thread. Hosts
+// must hold their audio lock (or stop rendering) when submitting a patch.
 int chipnomadQueueOPLLPreview(ChipNomadState* state, int track, const InstrumentOPLL* patch);
 int chipnomadQueuePlaybackStopPreview(ChipNomadState* state, int trackIdx);
 int chipnomadQueuePlaybackClearTrackFX(ChipNomadState* state, int trackIdx);
@@ -226,7 +259,9 @@ void chipnomadSetRenderBufferOverflow(ChipNomadState* state);
 * @param samples Number of stereo sample pairs to render
 * @return Number of samples actually rendered (may be less if playback stops)
 */
-int chipnomadRender(ChipNomadState* state, float* buffer, int samples);
+// Optional live stereo input has exactly samples frames at the output rate.
+// Omitted for offline export: Audio in then receives silence.
+int chipnomadRender(ChipNomadState* state, float* buffer, int samples, const float* liveInput = nullptr);
 
 /**
 * Set emulation quality for all chips

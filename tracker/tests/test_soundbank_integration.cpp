@@ -47,6 +47,8 @@ TEST_CASE("SoundFont project and instrument files retain identities without runt
   CHECK(int(InstrumentType::SQ80ESQ) == 28);
   CHECK(int(InstrumentType::Monk) == 29);
   CHECK(int(InstrumentType::SoundFont) == 30);
+  CHECK(int(InstrumentType::AudioIn) == 31);
+  CHECK(int(InstrumentType::Layer) == 32);
   std::ifstream saved(path);
   std::string text((std::istreambuf_iterator<char>(saved)), {});
   saved.close();

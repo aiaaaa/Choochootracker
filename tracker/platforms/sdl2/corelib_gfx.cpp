@@ -43,6 +43,24 @@ static int screenW;
 static int screenH;
 static int logicalW;
 static int logicalH;
+
+// SDL renderer state is shared by the window and every render-target texture.
+// Always establish the complete state after a target switch; relying on a
+// backend's retained viewport/scale is what caused the Windows resize bugs.
+static void selectRenderTarget(SDL_Texture* target) {
+  SDL_SetRenderTarget(renderer, target);
+  SDL_RenderSetLogicalSize(renderer, 0, 0);
+  SDL_RenderSetViewport(renderer, NULL);
+  SDL_RenderSetScale(renderer, 1.0f, 1.0f);
+}
+
+static void destroyRenderTarget(SDL_Texture*& target) {
+  if (!target) return;
+  if (renderer && SDL_GetRenderTarget(renderer) == target)
+    selectRenderTarget(NULL);
+  SDL_DestroyTexture(target);
+  target = NULL;
+}
 #ifdef ANDROID_BUILD
 // The tracker was designed for a 640x480 canvas. Keep that canvas intact on
 // phones; physical pixels are used only by the touch-control overlay.
@@ -78,11 +96,7 @@ static SDL_Rect getTrackerViewport(void) {
 }
 
 static void useWindowPixels(void) {
-  // SDL renderer state survives target switches on some Android drivers.
-  // Present overlays and the composition target in unscaled physical pixels.
-  SDL_RenderSetLogicalSize(renderer, 0, 0);
-  SDL_RenderSetViewport(renderer, NULL);
-  SDL_RenderSetScale(renderer, 1.0f, 1.0f);
+  selectRenderTarget(NULL);
 }
 #endif
 static int charW;
@@ -93,6 +107,31 @@ static int isDirty;
 static const FontResolution* currentResolution = NULL;
 static SDL_Texture* fontTexture = NULL;
 static SDL_Rect charRects[95];
+
+struct CachedCell {
+  uint32_t foreground;
+  uint32_t background;
+  uint8_t glyph;
+  bool valid;
+};
+struct BitmapTexture {
+  SDL_Texture* texture;
+  uint32_t color;
+  bool dirty;
+};
+static CachedCell cellCache[TEXT_ROWS][TEXT_COLS];
+
+static void invalidateCellCache(void) {
+  memset(cellCache, 0, sizeof(cellCache));
+}
+
+static void invalidateCellRect(int x, int y, int w, int h) {
+  const int firstRow = y + gfxGetContentRowOffset();
+  for (int row = firstRow; row < firstRow + h; ++row)
+    for (int col = x; col < x + w; ++col)
+      if (row >= 0 && row < TEXT_ROWS && col >= 0 && col < TEXT_COLS)
+        cellCache[row][col].valid = false;
+}
 
 // Window backbuffers are not persistent on every SDL backend (notably
 // Android/EGL). Keep the tracker frame in an application-owned render target.
@@ -136,22 +175,12 @@ static void setTextureNearest(SDL_Texture* texture) {
 static void useCompositionTarget(void) {
 #ifdef MIYOOPORTS_BUILD
   // The MMIYOO backend does not reliably support render-target textures.
-  // Its physical display is already the tracker's native 640x480 canvas, so
-  // render straight to the window instead of composing through an offscreen
-  // texture. This also avoids a full-screen copy for every UI frame.
-  SDL_SetRenderTarget(renderer, NULL);
+  // Render straight to the window, scaling the 640x480 logical canvas to the
+  // physical display (640x480 on older Minis, 752x560 on V4/Flip).
+  selectRenderTarget(NULL);
   SDL_RenderSetLogicalSize(renderer, logicalW, logicalH);
-  SDL_RenderSetViewport(renderer, NULL);
-  SDL_RenderSetScale(renderer, 1.0f, 1.0f);
 #else
-  SDL_SetRenderTarget(renderer, compositionTexture);
-  // A render target already has the tracker canvas's native dimensions.
-  // Do not inherit the physical window's logical viewport or scale after a
-  // present: on Android/EGL that state can otherwise clip the first tracker
-  // frame after leaving the title screen.
-  SDL_RenderSetLogicalSize(renderer, 0, 0);
-  SDL_RenderSetViewport(renderer, NULL);
-  SDL_RenderSetScale(renderer, 1.0f, 1.0f);
+  selectRenderTarget(compositionTexture);
 #endif
 }
 
@@ -173,8 +202,7 @@ static int createCompositionTexture(void) {
 }
 
 static void destroyCompositionTexture(void) {
-  if (compositionTexture) SDL_DestroyTexture(compositionTexture);
-  compositionTexture = NULL;
+  destroyRenderTarget(compositionTexture);
   compositionW = compositionH = 0;
 }
 
@@ -190,11 +218,10 @@ static void getAndroidSurfaceSize(int* width, int* height) {
   // SDL_RendererOutputSize describes the active target. Temporarily select the
   // window so a 640x480 composition texture cannot masquerade as the phone.
   SDL_Texture* target = SDL_GetRenderTarget(renderer);
-  SDL_SetRenderTarget(renderer, NULL);
+  selectRenderTarget(NULL);
   SDL_GetRendererOutputSize(renderer, width, height);
-  SDL_SetRenderTarget(renderer, target);
   if (target == compositionTexture) useCompositionTarget();
-  else if (target) SDL_RenderSetLogicalSize(renderer, logicalW, logicalH);
+  else selectRenderTarget(target);
 }
 #endif
 
@@ -366,12 +393,9 @@ void gfxTitleBegin(void) {
     if (!titleTexture) return;
     SDL_SetTextureBlendMode(titleTexture, SDL_BLENDMODE_NONE);
     setTextureNearest(titleTexture);
-    SDL_RenderSetLogicalSize(renderer, 640, 480);
     titleLogicalSizeActive = 1;
   }
-  SDL_SetRenderTarget(renderer, titleTexture);
-  SDL_RenderSetLogicalSize(renderer, 256, 224);
-  SDL_RenderSetScale(renderer, 1.0f, 1.0f);
+  selectRenderTarget(titleTexture);
   SDL_SetRenderDrawColor(renderer, 5, 12, 31, 255);
   SDL_RenderClear(renderer);
   isDirty = 1;
@@ -395,7 +419,7 @@ void gfxTitlePresent(void) {
   SDL_RenderCopy(renderer, titleTexture, NULL, &destination);
 #else
   if (!titleTexture) return;
-  SDL_SetRenderTarget(renderer, NULL);
+  selectRenderTarget(NULL);
 #ifdef ANDROID_BUILD
   // A title frame only occupies the centered 4:3 canvas. Clear the physical
   // display first, otherwise pixels from the preceding tracker frame remain
@@ -422,14 +446,11 @@ void gfxTitlePresent(void) {
 
 void gfxTitleEnd(void) {
 #ifndef WEB_BUILD
-  if (titleTexture) SDL_DestroyTexture(titleTexture);
-  titleTexture = NULL;
+  destroyRenderTarget(titleTexture);
   useCompositionTarget();
 #else
-  SDL_SetRenderTarget(renderer, NULL);
-  SDL_RenderSetScale(renderer, 1.0f, 1.0f);
-  if (titleTexture) SDL_DestroyTexture(titleTexture);
-  titleTexture = NULL;
+  selectRenderTarget(NULL);
+  destroyRenderTarget(titleTexture);
   if (titleLogicalSizeActive) {
 #ifdef ANDROID_BUILD
     useTrackerCanvas();
@@ -488,6 +509,7 @@ void gfxToggleFullscreen(void) {
     ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP) == 0) {
     // Windows can invalidate render targets during this transition without
     // delivering a usable resize event until after the next present.
+    gfxHandleRenderReset();
     int width = 0, height = 0;
     SDL_GetWindowSize(window, &width, &height);
     gfxHandleResize(width, height);
@@ -516,8 +538,10 @@ static void createFontTexture(void) {
   if (rows * charH > 480) return;
 #endif
 
+  const int atlasW = charW * charsPerRow;
+  const int atlasH = charH * rows;
   fontTexture = SDL_CreateTexture(renderer, nativeTexturePixelFormat(),
-    SDL_TEXTUREACCESS_TARGET, charW * charsPerRow, charH * rows);
+    SDL_TEXTUREACCESS_STATIC, atlasW, atlasH);
   if (!fontTexture) {
     fprintf(stderr, "Could not create font texture: %s\n", SDL_GetError());
     return;
@@ -525,9 +549,15 @@ static void createFontTexture(void) {
   SDL_SetTextureBlendMode(fontTexture, SDL_BLENDMODE_BLEND);
   setTextureNearest(fontTexture);
 
-  SDL_SetRenderTarget(renderer, fontTexture);
-  SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
-  SDL_RenderClear(renderer);
+  uint32_t* pixels = (uint32_t*)calloc((size_t)atlasW * atlasH, sizeof(uint32_t));
+  SDL_PixelFormat* format = SDL_AllocFormat(nativeTexturePixelFormat());
+  if (!pixels || !format) {
+    free(pixels);
+    if (format) SDL_FreeFormat(format);
+    destroyRenderTarget(fontTexture);
+    return;
+  }
+  const uint32_t white = SDL_MapRGBA(format, 255, 255, 255, 255);
 
   for (int ch = 0; ch < 95; ch++) {
     int charX = (ch % charsPerRow) * charW;
@@ -541,17 +571,19 @@ static void createFontTexture(void) {
         uint8_t mask = 0x80;
 
         for (int b = 0; b < bitsToDraw; b++) {
-          if (fontByte & mask) {
-            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-            SDL_RenderDrawPoint(renderer, charX + c * 8 + b, charY + l);
-          }
+          if (fontByte & mask)
+            pixels[(charY + l) * atlasW + charX + c * 8 + b] = white;
           mask >>= 1;
         }
       }
     }
   }
-
-  SDL_SetRenderTarget(renderer, NULL);
+  if (SDL_UpdateTexture(fontTexture, NULL, pixels, atlasW * sizeof(uint32_t)) != 0) {
+    fprintf(stderr, "Could not upload font texture: %s\n", SDL_GetError());
+    destroyRenderTarget(fontTexture);
+  }
+  SDL_FreeFormat(format);
+  free(pixels);
 }
 
 // Some PortMaster SDL2 builds omit haptic and sensor support (including
@@ -568,6 +600,8 @@ int gfxSetup(int *screenWidth, int *screenHeight) {
   #ifdef ANDROID_BUILD
   SDL_SetHint(SDL_HINT_ORIENTATIONS,
     "LandscapeLeft LandscapeRight Portrait PortraitUpsideDown");
+  SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
+  SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "0");
   #endif
   if (SDL_Init(SDL_INIT_FLAGS) != 0) {
     fprintf(stderr, "SDL2 Initialization Error: %s\n", SDL_GetError());
@@ -584,8 +618,14 @@ int gfxSetup(int *screenWidth, int *screenHeight) {
   if (screenWidth != NULL) *screenWidth = screenW;
   if (screenHeight != NULL) *screenHeight = screenH;
 #else
-  // Detect screen resolution if not provided or zero
-  if (screenWidth == NULL || screenHeight == NULL || *screenWidth == 0 || *screenHeight == 0) {
+  // Miyoo cards can move between 640x480 and 752x560 models, so ignore a
+  // resolution saved on another device and query the display each time.
+  bool detectDisplay = screenWidth == NULL || screenHeight == NULL ||
+    *screenWidth == 0 || *screenHeight == 0;
+#ifdef MIYOOPORTS_BUILD
+  detectDisplay = true;
+#endif
+  if (detectDisplay) {
     #if defined(DESKTOP_BUILD) || defined(WEB_BUILD)
       // Desktop and the HTML canvas use the tracker's native size.
       screenW = 640;
@@ -634,8 +674,14 @@ int gfxSetup(int *screenWidth, int *screenHeight) {
 
   // Prefer a VSync'd GPU renderer. The composition target below removes any
   // dependency on the platform retaining window-backbuffer contents.
-#ifdef WEB_BUILD
+#if defined(WEB_BUILD) || defined(_WIN32)
+  // SDL's Direct3D render targets can lose only part of their contents during
+  // an ordinary live resize. The tracker is a fixed 640x480 canvas, so the
+  // software renderer is fast enough and gives Windows a persistent frame.
   renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+#ifndef WEB_BUILD
+  rendererUsesGpu = 0;
+#endif
 #else
   renderer = SDL_CreateRenderer(window, -1,
     SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
@@ -669,6 +715,12 @@ int gfxSetup(int *screenWidth, int *screenHeight) {
 #ifdef ANDROID_BUILD
   physicalW = screenW;
   physicalH = screenH;
+  screenW = 640;
+  screenH = 480;
+#endif
+#ifdef MIYOOPORTS_BUILD
+  // Keep the tracker grid the same size on both Miyoo display generations.
+  // SDL scales it to the window while preserving its 4:3 aspect ratio.
   screenW = 640;
   screenH = 480;
 #endif
@@ -739,8 +791,8 @@ int gfxSetup(int *screenWidth, int *screenHeight) {
 }
 
 void gfxCleanup(void) {
-  if (titleTexture) SDL_DestroyTexture(titleTexture);
-  if (fontTexture) SDL_DestroyTexture(fontTexture);
+  destroyRenderTarget(titleTexture);
+  destroyRenderTarget(fontTexture);
 #ifndef WEB_BUILD
   destroyCompositionTexture();
 #endif
@@ -760,19 +812,133 @@ void gfxSetCursorColor(int rgb) {
   cursorColor = rgb;
 }
 
+static bool cursorBrackets = false;
+
 static void setColor(int rgb) {
   SDL_SetRenderDrawColor(renderer, (rgb & 0xff0000) >> 16, (rgb & 0xff00) >> 8, rgb & 0xff, 255);
 }
 
+///////////////////////////////////////////////////////////////////////////////
+// Bracket cursor: four corner brackets around the focused field. When the
+// cursor lands somewhere new (or the page was redrawn), the brackets briefly
+// dim and recover so the eye can find them. Settings > Graphics > Cursor
+// chooses between them and the classic line under the field.
+//
+// Where the tracker draws into its own canvas (compositionTexture), the
+// brackets are not part of it: they are drawn over the canvas each time a
+// frame is shown, a little outside the field, so they leave no marks on the
+// cells around it. Painting over the field hides them until the screen draws
+// the cursor again, just as it would erase them from the canvas. The Miyoo and
+// web builds draw straight to the window, so there the brackets are drawn
+// into the field's own cells.
+#if !defined(WEB_BUILD) && !defined(MIYOOPORTS_BUILD)
+#define CURSOR_OVERLAY 1
+#endif
+
+static constexpr uint32_t cursorPulseMs = 240;
+static constexpr float cursorPulseDepth = 0.6f;  // dims to 40% at mid-pulse
+
+static struct {
+  SDL_Rect rect;          // Field area in render-target pixels
+  uint32_t background;    // Field background when drawn, for dimming
+  uint32_t movedAt;       // SDL_GetTicks() when it last moved
+  bool shown;             // Brackets are still on screen
+  bool pulsing;
+  bool pageCleared;       // A full clear since the last cursor draw
+} cursorState = {{0, 0, 0, 0}, 0, 0, false, false, true};
+
+static uint32_t blendColor(uint32_t from, uint32_t to, float amount) {
+  int r = (int)(((from >> 16) & 0xff) + ((int)((to >> 16) & 0xff) - (int)((from >> 16) & 0xff)) * amount);
+  int g = (int)(((from >> 8) & 0xff) + ((int)((to >> 8) & 0xff) - (int)((from >> 8) & 0xff)) * amount);
+  int b = (int)((from & 0xff) + ((int)(to & 0xff) - (int)(from & 0xff)) * amount);
+  return (uint32_t)((r << 16) | (g << 8) | b);
+}
+
+static float cursorPulseLevel(void) {
+  uint32_t elapsed = SDL_GetTicks() - cursorState.movedAt;
+  if (elapsed >= cursorPulseMs) return 1.0f;
+  return 1.0f - cursorPulseDepth * sinf(3.14159265f * elapsed / cursorPulseMs);
+}
+
+#ifdef ANDROID_BUILD
+// Android shows the canvas scaled into this part of the window.
+static SDL_Rect cursorWindowViewport = {0, 0, 0, 0};
+#endif
+
+static void drawCursorBrackets(uint32_t color) {
+  const int thickness = 2;
+#ifdef CURSOR_OVERLAY
+  const int gap = 2;  // pixels between the field and the brackets
+#else
+  const int gap = 0;
+#endif
+  SDL_Rect r = cursorState.rect;
+  r.x -= gap; r.y -= gap; r.w += 2 * gap; r.h += 2 * gap;
+  const int armX = (charW / 3 >= 2 ? charW / 3 : 2) + 1;
+  const int armY = (charH / 4 >= 2 ? charH / 4 : 2) + 1;
+  const int right = r.x + r.w, bottom = r.y + r.h;
+  SDL_Rect arms[8] = {
+    {r.x, r.y, armX, thickness}, {r.x, r.y, thickness, armY},                                // top left
+    {right - armX, r.y, armX, thickness}, {right - thickness, r.y, thickness, armY},          // top right
+    {r.x, bottom - thickness, armX, thickness}, {r.x, bottom - armY, thickness, armY},        // bottom left
+    {right - armX, bottom - thickness, armX, thickness}, {right - thickness, bottom - armY, thickness, armY},
+  };
+#ifdef ANDROID_BUILD
+  const SDL_Rect& v = cursorWindowViewport;
+  if (v.w > 0) {
+    for (SDL_Rect& arm : arms) {
+      const int x0 = v.x + arm.x * v.w / logicalW, x1 = v.x + (arm.x + arm.w) * v.w / logicalW;
+      const int y0 = v.y + arm.y * v.h / logicalH, y1 = v.y + (arm.y + arm.h) * v.h / logicalH;
+      arm = {x0, y0, x1 > x0 ? x1 - x0 : 1, y1 > y0 ? y1 - y0 : 1};
+    }
+  }
+#endif
+  setColor(color);
+  SDL_RenderFillRects(renderer, arms, 8);
+}
+
+static uint32_t cursorBracketColor(void) {
+  return cursorState.pulsing
+    ? blendColor(cursorState.background, cursorColor, cursorPulseLevel()) : cursorColor;
+}
+
+// Something was drawn over this area: brackets inside it are gone.
+static void cursorAreaPainted(const SDL_Rect& area) {
+  if (cursorState.shown && SDL_HasIntersection(&area, &cursorState.rect)) cursorState.shown = false;
+}
+
+// Called once per frame before presenting: redraw a pulsing cursor.
+static void animateCursor(void) {
+  if (!cursorState.pulsing) return;
+  if (!cursorState.shown) return;
+  float level = cursorPulseLevel();
+  if (level >= 1.0f) cursorState.pulsing = false;
+#ifndef CURSOR_OVERLAY
+  drawCursorBrackets(blendColor(cursorState.background, cursorColor, level));
+#endif
+  isDirty = 1;
+}
+
+#ifdef CURSOR_OVERLAY
+// Called with the canvas copied to the window, before presenting.
+static void drawCursorOverlay(void) {
+  if (cursorBrackets && cursorState.shown) drawCursorBrackets(cursorBracketColor());
+}
+#endif
+
 void gfxClear(void) {
   setColor(bgColor);
   SDL_RenderClear(renderer);
+  cursorState.shown = false;
+  cursorState.pageCleared = true;
+  invalidateCellCache();
   isDirty = 1;
 }
 
 void gfxPoint(int x, int y, uint32_t color) {
   setColor(color);
   SDL_RenderDrawPoint(renderer, x, y);
+  invalidateCellCache();
   isDirty = 1;
 }
 
@@ -780,6 +946,8 @@ void gfxClearRect(int x, int y, int w, int h) {
   SDL_Rect rect = { CHAR_X(x), CHAR_Y(y), w * charW, h * charH };
   setColor(bgColor);
   SDL_RenderFillRect(renderer, &rect);
+  cursorAreaPainted(rect);
+  invalidateCellRect(x, y, w, h);
   isDirty = 1;
 }
 
@@ -790,28 +958,8 @@ void gfxPrint(int x, int y, const char* text) {
   int cy = CHAR_Y(y);
   int len = (int)strlen(text);
 
-  // Draw background rectangles first
-  setColor(bgColor);
-  for (int i = 0; i < len; i++) {
-    if (text[i] == '\r' && text[i + 1] == '\n') {
-      i++;
-      cx = CHAR_X(x);
-      cy += charH;
-      continue;
-    }
-    SDL_Rect bgRect = {cx, cy, charW, charH};
-    SDL_RenderFillRect(renderer, &bgRect);
-    cx += charW;
-    if (cx >= offsetX + TEXT_COLS * charW) {
-      cx = CHAR_X(x);
-      cy += charH;
-    }
-  }
-
-  // Draw characters
-  cx = CHAR_X(x);
-  cy = CHAR_Y(y);
-  SDL_SetTextureColorMod(fontTexture, (fgColor >> 16) & 0xFF, (fgColor >> 8) & 0xFF, fgColor & 0xFF);
+  bool colorSet = false;
+  bool changed = false;
 
   for (int i = 0; i < len; i++) {
     uint8_t C = text[i];
@@ -825,9 +973,30 @@ void gfxPrint(int x, int y, const char* text) {
       continue;
     }
 
-    if (C >= 32 && C <= 126) {
-      SDL_Rect dstRect = {cx, cy, charW, charH};
-      SDL_RenderCopy(renderer, fontTexture, &charRects[C - 32], &dstRect);
+    const int col = (cx - offsetX) / charW;
+    const int row = (cy - offsetY) / charH;
+    CachedCell* cached = row >= 0 && row < TEXT_ROWS && col >= 0 && col < TEXT_COLS
+      ? &cellCache[row][col] : NULL;
+    // The canvas can be replaced or cleared outside individual cell draws
+    // (resize, fullscreen and device reset). Always repaint requested text;
+    // a cache hit cannot prove that the destination pixels still exist.
+    const bool same = false;
+    if (!same) {
+      SDL_Rect bgRect = {cx, cy, charW, charH};
+      setColor(bgColor);
+      SDL_RenderFillRect(renderer, &bgRect);
+      cursorAreaPainted(bgRect);
+
+      if (C >= 32 && C <= 126) {
+        if (!colorSet) {
+          SDL_SetTextureColorMod(fontTexture, (fgColor >> 16) & 0xFF,
+            (fgColor >> 8) & 0xFF, fgColor & 0xFF);
+          colorSet = true;
+        }
+        SDL_RenderCopy(renderer, fontTexture, &charRects[C - 32], &bgRect);
+      }
+      if (cached) *cached = {fgColor, bgColor, C, true};
+      changed = true;
     }
 
     cx += charW;
@@ -836,7 +1005,7 @@ void gfxPrint(int x, int y, const char* text) {
       cy += charH;
     }
   }
-  isDirty = 1;
+  isDirty |= changed;
 }
 
 void gfxPrintf(int x, int y, const char* format, ...) {
@@ -847,10 +1016,48 @@ void gfxPrintf(int x, int y, const char* format, ...) {
   gfxPrint(x, y, printBuffer);
 }
 
+void gfxSetCursorBrackets(int brackets) {
+  cursorBrackets = brackets != 0;
+  // A line cursor leaves nothing for the pulse to redraw.
+  cursorState.shown = false;
+  cursorState.pulsing = false;
+  cursorState.pageCleared = true;
+}
+
+static int lastCursorX, lastCursorY, lastCursorW;
+
+void gfxGetCursor(int* x, int* y, int* w) {
+  *x = lastCursorX;
+  *y = lastCursorY;
+  *w = lastCursorW;
+}
+
 void gfxCursor(int x, int y, int w) {
-  SDL_Rect rect = { CHAR_X(x), CHAR_Y(y) + charH - 1, w * charW, 1 };
-  setColor(cursorColor);
-  SDL_RenderFillRect(renderer, &rect);
+  lastCursorX = x;
+  lastCursorY = y;
+  lastCursorW = w;
+  if (w <= 0) return;
+  if (!cursorBrackets) {
+    SDL_Rect line = { CHAR_X(x), CHAR_Y(y) + charH - 1, w * charW, 1 };
+    setColor(cursorColor);
+    SDL_RenderFillRect(renderer, &line);
+    invalidateCellRect(x, y, w, 1);
+    isDirty = 1;
+    return;
+  }
+  SDL_Rect rect = { CHAR_X(x), CHAR_Y(y), w * charW, charH };
+  const bool moved = cursorState.pageCleared || !SDL_RectEquals(&rect, &cursorState.rect);
+  cursorState.rect = rect;
+  cursorState.background = bgColor;
+  cursorState.shown = true;
+  cursorState.pageCleared = false;
+  if (moved) {
+    cursorState.movedAt = SDL_GetTicks();
+    cursorState.pulsing = true;
+  }
+#ifndef CURSOR_OVERLAY
+  drawCursorBrackets(cursorBracketColor());
+#endif
   isDirty = 1;
 }
 
@@ -868,6 +1075,7 @@ void gfxRect(int x, int y, int w, int h) {
     {cx + cw - 1, cy, 1, ch}  // right
   };
   SDL_RenderFillRects(renderer, rects, 4);
+  invalidateCellRect(x, y, w, h);
   isDirty = 1;
 }
 
@@ -889,6 +1097,7 @@ void gfxUpdateScreen(void) {
     return;
   }
 #endif
+  animateCursor();
   if (isDirty) {
 #ifndef WEB_BUILD
 #ifdef MIYOOPORTS_BUILD
@@ -897,17 +1106,23 @@ void gfxUpdateScreen(void) {
     SDL_RenderPresent(renderer);
     useCompositionTarget();
 #else
-    SDL_SetRenderTarget(renderer, NULL);
+#ifdef ANDROID_BUILD
+    useWindowPixels();
+#else
+    selectRenderTarget(NULL);
+    SDL_RenderSetLogicalSize(renderer, logicalW, logicalH);
+#endif
     setColor(bgColor);
     SDL_RenderClear(renderer);
 #ifdef ANDROID_BUILD
-    useWindowPixels();
     SDL_Rect viewport = getTrackerViewport();
     SDL_RenderCopy(renderer, compositionTexture, NULL, &viewport);
+    cursorWindowViewport = viewport;
+    drawCursorOverlay();
 #else
-    SDL_RenderSetLogicalSize(renderer, logicalW, logicalH);
     SDL_Rect destination = {0, 0, logicalW, logicalH};
     SDL_RenderCopy(renderer, compositionTexture, NULL, &destination);
+    drawCursorOverlay();
 #endif
     gfxDrawHUD();
     SDL_RenderPresent(renderer);
@@ -924,6 +1139,8 @@ void gfxUpdateScreen(void) {
 void gfxDrawCharBitmap(uint8_t* bitmap, int col, int row) {
   int cx = CHAR_X(col);
   int cy = CHAR_Y(row);
+  SDL_Rect area = {cx, cy, charW, charH};
+  cursorAreaPainted(area);
 
   uint8_t fgR = (fgColor >> 16) & 0xFF;
   uint8_t fgG = (fgColor >> 8) & 0xFF;
@@ -971,24 +1188,33 @@ Bitmap* gfxBitmapCreate(int widthChars, int heightChars) {
     bitmap->widthPixels,
     bitmap->heightPixels
   );
-  if (texture) {
+  BitmapTexture* uploaded = texture ? (BitmapTexture*)malloc(sizeof(BitmapTexture)) : NULL;
+  if (texture && uploaded) {
     SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
     setTextureNearest(texture);
+    *uploaded = {texture, 0, true};
+  } else if (texture) {
+    SDL_DestroyTexture(texture);
   }
-  bitmap->userdata = texture;
+  bitmap->userdata = uploaded;
 
   return bitmap;
 }
 
 void gfxBitmapClear(Bitmap* bitmap) {
+  if (!bitmap) return;
   memset(bitmap->data, 0, bitmap->widthPixels * bitmap->heightPixels);
+  BitmapTexture* uploaded = (BitmapTexture*)bitmap->userdata;
+  if (uploaded) uploaded->dirty = true;
 }
 
 void gfxBitmapFree(Bitmap* bitmap) {
   if (!bitmap) return;
 
   if (bitmap->userdata) {
-    SDL_DestroyTexture((SDL_Texture*)bitmap->userdata);
+    BitmapTexture* uploaded = (BitmapTexture*)bitmap->userdata;
+    SDL_DestroyTexture(uploaded->texture);
+    free(uploaded);
   }
   if (bitmap->data) {
     free(bitmap->data);
@@ -998,9 +1224,13 @@ void gfxBitmapFree(Bitmap* bitmap) {
 
 void gfxDrawBitmap(Bitmap* bitmap, int col, int row) {
   if (!bitmap || !bitmap->data) return;
+  SDL_Rect paintedArea = {CHAR_X(col), CHAR_Y(row), bitmap->widthPixels, bitmap->heightPixels};
+  cursorAreaPainted(paintedArea);
+  invalidateCellRect(col, row, bitmap->widthChars, bitmap->heightChars);
 
-  SDL_Texture* texture = (SDL_Texture*)bitmap->userdata;
-  if (!texture) return;
+  BitmapTexture* uploaded = (BitmapTexture*)bitmap->userdata;
+  if (!uploaded || !uploaded->texture) return;
+  SDL_Texture* texture = uploaded->texture;
 
   // Extract color components
   uint8_t fgR = (fgColor >> 16) & 0xFF;
@@ -1010,7 +1240,12 @@ void gfxDrawBitmap(Bitmap* bitmap, int col, int row) {
   // Lock texture and update pixels
   void* pixels;
   int pitch;
-  if (SDL_LockTexture(texture, NULL, &pixels, &pitch) == 0) {
+#ifdef CCT_GFX_REFERENCE_PATH
+  const bool upload = true;
+#else
+  const bool upload = uploaded->dirty || uploaded->color != fgColor;
+#endif
+  if (upload && SDL_LockTexture(texture, NULL, &pixels, &pitch) == 0) {
     uint32_t* pixelData = (uint32_t*)pixels;
 
     for (int y = 0; y < bitmap->heightPixels; y++) {
@@ -1026,6 +1261,8 @@ void gfxDrawBitmap(Bitmap* bitmap, int col, int row) {
     }
 
     SDL_UnlockTexture(texture);
+    uploaded->dirty = false;
+    uploaded->color = fgColor;
   }
 
   // Draw the texture at the specified character position
@@ -1049,10 +1286,8 @@ int gfxGetCharHeight(void) {
 }
 
 void gfxReloadFont(void) {
-  if (fontTexture) {
-    SDL_DestroyTexture(fontTexture);
-    fontTexture = NULL;
-  }
+  invalidateCellCache();
+  destroyRenderTarget(fontTexture);
 
   currentResolution = fontSelectResolution(fontGetCurrent(), screenW, screenH);
   if (currentResolution) {
@@ -1091,6 +1326,11 @@ void gfxHandleResize(int width, int height) {
   resizePresentDelay = 2;
   screenW = 640;
   screenH = 480;
+#elif defined(DESKTOP_BUILD) || defined(MIYOOPORTS_BUILD)
+  // Desktop windows resize the presentation only. The tracker itself remains
+  // a 640x480 canvas, avoiding font/layout changes during a live resize.
+  screenW = 640;
+  screenH = 480;
 #else
   screenW = width;
   screenH = height;
@@ -1101,9 +1341,8 @@ void gfxHandleResize(int width, int height) {
   SDL_RenderSetLogicalSize(renderer, logicalW, logicalH);
 #endif
 #ifndef WEB_BUILD
-  // A fullscreen transition can invalidate SDL render targets even when its
-  // reported client size is unchanged.  Recreate our cached frame for every
-  // desktop resize event rather than presenting the old target.
+  // Windows invalidates target contents during ordinary live resizes too.
+  // Recreate the fixed canvas, then let the resize event's full redraw fill it.
   destroyCompositionTexture();
   if (!createCompositionTexture()) return;
 #endif
@@ -1117,11 +1356,9 @@ void gfxHandleResize(int width, int height) {
 void gfxHandleRenderReset(void) {
 #ifndef WEB_BUILD
   if (!renderer) return;
-  if (titleTexture) SDL_DestroyTexture(titleTexture);
-  titleTexture = NULL;
+  destroyRenderTarget(titleTexture);
   titleLogicalSizeActive = 0;
-  if (fontTexture) SDL_DestroyTexture(fontTexture);
-  fontTexture = NULL;
+  destroyRenderTarget(fontTexture);
   destroyCompositionTexture();
   if (createCompositionTexture()) gfxReloadFont();
 #endif

@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include "screens.h"
+#include "field_style.h"
 #include "screen_settings.h"
 #include "screen_audio_input.h"
 #include "../audio_input_manager.h"
@@ -129,6 +130,7 @@ void screenDraw() {
     currentScreen->setup(pendingScreenInput);
     gfxSetBgColor(appSettings.colorScheme.background);
     gfxSetCursorColor(appSettings.colorScheme.cursor);
+    gfxSetCursorBrackets(appSettings.cursorBrackets);
     gfxClearRect(0, 0, 40, 20);
     currentScreen->fullRedraw();
     if (currentScreen != &screenTitle)
@@ -216,7 +218,6 @@ void screenClearMessage(void) {
 }
 
 void screensInitAll(void) {
-  screenTitle.init();
   screenSong.init();
   screenChain.init();
   screenPhrase.init();
@@ -355,6 +356,13 @@ static int screenTouchCellAt(int col, int row, int* targetCol, int* targetRow) {
     return 1;
   }
 #endif
+  if (currentScreen == &screenMixer && screenMixerGetPage() == 0 && row == 12) {
+    int column = col <= 8 ? 0 : col >= 12 && col <= 13 ? 1 : col >= 20 && col <= 29 ? 2 : -1;
+    if (column < 0) return 0;
+    if (targetCol) *targetCol = column;
+    if (targetRow) *targetRow = PROJECT_MAX_TRACKS;
+    return 1;
+  }
   if (currentScreen == &screenInstrument &&
       chipnomadState->project.instruments[cInstrument].type == InstrumentType::SoundFont && row >= 5) {
     if ((row != 6 && row != 7) || col < 0 || col > 31 || (row == 7 && col == 27)) return 0;
@@ -405,11 +413,20 @@ static int screenTouchCellAt(int col, int row, int* targetCol, int* targetRow) {
     if (targetRow) *targetRow = field;
     return 1;
   }
-  if (currentScreen == &screenGraphicsSettings) {
-    const int fieldY[] = {2, 3, 4, 5};
-    const int widths[] = {16, 9, 26, 13};
+  if (currentScreen == &screenControlsSettings) {
+    const int fieldY[] = {3, 4, 6, 8, 9, 10};
     int field = -1;
-    for (int i = 0; i < 4; ++i) if (row == fieldY[i]) field = i;
+    for (int i = 0; i < touchScreenData->rows; ++i) if (row == fieldY[i]) field = i;
+    if (field < 0 || col < 0 || col >= (field == touchScreenData->rows - 1 ? 11 : 31)) return 0;
+    if (targetCol) *targetCol = 0;
+    if (targetRow) *targetRow = field;
+    return 1;
+  }
+  if (currentScreen == &screenGraphicsSettings) {
+    const int fieldY[] = {2, 3, 5, 6, 7, 8, 10, 12, 13, 14};
+    const int widths[] = {16, 9, 26, 13, 30, 0, 31, 31, 31, 31};
+    int field = -1;
+    for (int i = 0; i < 10; ++i) if (row == fieldY[i]) field = i;
     if (field < 0 || col < 0 || col >= widths[field]) return 0;
     if (targetCol) *targetCol = 0;
     if (targetRow) *targetRow = field;
@@ -520,12 +537,19 @@ static int screenTouchCellAt(int col, int row, int* targetCol, int* targetRow) {
   int instrumentCommonRow = -1;
   if (currentScreen == &screenInstrument) {
     InstrumentType type = chipnomadState->project.instruments[cInstrument].type;
+    // PAN sits on the Name line and EQ below VOL; all are in common row 2.
+    if (type != InstrumentType::none && type != InstrumentType::Monk && col >= 28 && col <= 33 &&
+        (row == 3 || (row == 5 && touchScreenData->getColumnCount(2) == 5))) {
+      if (targetCol) *targetCol = row == 3 ? 3 : 4;
+      if (targetRow) *targetRow = 2;
+      return 1;
+    }
     // Instrument pages deliberately leave visual separator rows. Their
     // envelopes are not at the generic spreadsheet row offsets.
     if (row >= 2 && row <= 4) {
       instrumentCommonRow = row - 2;
       row = instrumentCommonRow;
-    } else if (touchScreenData == &screenInstrumentSample) {
+    } else if (touchScreenData == &screenInstrumentSample || type == InstrumentType::AudioIn) {
       // Sampler page: the Sample row sits at y=6 and the SOURCE separator
       // at y=7 shifts Pitch..Reso down to y=8..12 (rows 4..8). The ADSR
       // strip is matched earlier by the envelope handler.
@@ -559,9 +583,9 @@ static int screenTouchCellAt(int col, int row, int* targetCol, int* targetRow) {
     mappedCol = col - 8; // Instrument name begins at character 8
     if (mappedCol < 0) mappedCol = 0;
   } else if (instrumentCommonRow == 2) {
-    mappedCol = col < 18 ? 0 : col < 29 ? 1 : 2; // Transpose, tick, volume
-  } else if (touchScreenData == &screenInstrumentSample && row == 3) {
-    mappedCol = col < 17 ? 0 : 1; // Filename, EDIT/REC
+    mappedCol = col < 18 ? 0 : col < 28 ? 1 : 2; // Transpose, tick, volume
+  } else if (currentScreen == &screenInstrument && columns == 2) {
+    mappedCol = col >= kColumnNameX[1]; // the two columns of a sound page
   }
   if(currentScreen==&screenInstrument&&chipnomadState->project.instruments[cInstrument].type==InstrumentType::SQ80ESQ&&columns==2&&instrumentCommonRow<0)mappedCol=col>=19?1:0;
   if (mappedCol >= columns) mappedCol = columns - 1;

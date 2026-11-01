@@ -242,6 +242,12 @@ enum FX : FXId {
   fxRNS, // Sample FX: random slice selection
   fxRNN, // Sequencer FX: random note
 
+  // Sample loop start (relative). Appended to preserve project FX IDs.
+  fxLST, // Sample FX: loop start offset (relative)
+
+  // Layer lane tuning and level. Appended to preserve project FX IDs.
+  fxL1C, fxL1V, fxL2C, fxL2V, fxL3C, fxL3V,
+
   // Total count - must be last
   fxTotalCount
 };
@@ -438,6 +444,7 @@ struct Project {
   uint8_t trackTilt[PROJECT_MAX_TRACKS];
   InsertConfig trackInserts[PROJECT_MAX_TRACKS][2];
   InsertConfig masterInserts[2];
+  InstrumentEQ masterEQ;
   uint16_t tiltPivotHz;
   uint8_t reverbReturn;
   uint8_t reverbTime;
@@ -478,6 +485,8 @@ struct Project {
 
   // Additional data for different chips
   uint8_t ayWavetables[256][32]; // 256 wavetables with 32 4-bit values each (AY chip)
+
+  InstrumentEQ eqBanks[PROJECT_EQ_BANKS];
 };
 
 extern char projectFileError[41];

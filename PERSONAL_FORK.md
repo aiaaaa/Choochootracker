@@ -1,5 +1,26 @@
 # My R36H build
 
+## November 1 upstream update
+
+The shared personal source incorporates upstream main through `77907e06`
+(1.0.21). Both web and the device personal build adopt Layer and Audio In
+instruments, instrument/master EQ, Stereo Width, sampler loop-start and
+crossfade controls, MIDI clock and transport output,
+and the upstream startup, rendering and battery-estimate improvements.
+Furnace import/export remains restricted to desktop and Android by upstream; it is
+not exposed on web or PortMaster.
+
+SQ80/ESQ participates in Layer voices and deferred preview initialization.
+Existing personal instrument and effect IDs remain stable, preserving saved
+songs; new Audio In and Layer instruments use separate IDs. Beads, Lucky,
+personal appearance, browser persistence and library compatibility remain.
+Ableton Link, its dependencies and MP3/Opus codecs remain excluded. Vita is
+paused. Private songs and instrument banks are outside public build inputs.
+
+The device update uses Wi-Fi SSH, preserving the existing launcher, settings,
+projects and USER library, with a focused rollback for replaced app files.
+Build, deployment and hardware verification results are recorded separately.
+
 ## October 23 upstream update
 
 The shared personal source incorporates upstream main through `4b58e480`.

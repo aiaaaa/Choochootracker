@@ -1,9 +1,11 @@
 #include "doctest.h"
 #include "common.h"
+#include "app.h"
 #include "project_utils.h"
 #include "app_ui_mock.h"
 #include "corelib_file.h"
 #include "corelib_gfx.h"
+#include "corelib_power.h"
 #include "waveform_display.h"
 #include "monitor_display.h"
 #include "audio_monitor.h"
@@ -16,11 +18,18 @@
 #include <string>
 #include <vector>
 
+extern PowerInfo mockPowerInfo;
+extern uint64_t mockPowerNowSeconds;
+
 namespace {
 struct VisualFixture {
   AppSettings saved = appSettings;
   ChipNomadState* state = chipnomadState;
   const AppScreen* screen = currentScreen;
+  int* songRow = pSongRow;
+  int* songTrack = pSongTrack;
+  int* chainRow = pChainRow;
+  int contentRowOffset = gfxGetContentRowOffset();
   std::string settingsPath, contents;
   bool existed;
   VisualFixture() {
@@ -30,6 +39,9 @@ struct VisualFixture {
     existed = std::filesystem::exists(settingsPath);
     if (existed) { std::ifstream f(settingsPath); contents.assign(std::istreambuf_iterator<char>(f), {}); }
     initDefaultAppSettings();
+    appResetBatteryInfo();
+    mockPowerInfo = {PowerState::unknown, -1, -1};
+    mockPowerNowSeconds = 0;
     chipnomadState = chipnomadCreate();
     REQUIRE(chipnomadState != nullptr);
     projectInitAY(&chipnomadState->project);
@@ -40,6 +52,8 @@ struct VisualFixture {
   ~VisualFixture() {
     chipnomadDestroy(chipnomadState);
     chipnomadState = state; appSettings = saved; currentScreen = screen;
+    pSongRow = songRow; pSongTrack = songTrack; pChainRow = chainRow;
+    gfxSetContentRowOffset(contentRowOffset);
     if (existed) { std::ofstream f(settingsPath); f << contents; }
     else std::filesystem::remove(settingsPath);
   }
@@ -122,13 +136,225 @@ TEST_CASE_FIXTURE(VisualFixture, "Boot screen Graphics row toggles and saves wit
   REQUIRE(table != nullptr);
   REQUIRE(table->onEdit(0, 6, CellEditAction::tap) == 1);
   table->drawField(0, 6, CellState::focus);
-  CHECK(std::string(mockGfxCells[8], 11) == "Boot screen");
-  CHECK(std::string(mockGfxCells[8] + 23, 8) == "Night   ");
+  CHECK(std::string(mockGfxCells[10], 11) == "Boot screen");
+  CHECK(std::string(mockGfxCells[10] + 23, 8) == "Night   ");
   REQUIRE(settingsLoad() == 0);
   CHECK(appSettings.bootScreenNight == 1);
   REQUIRE(table->onEdit(0, 6, CellEditAction::tap) == 1);
   REQUIRE(settingsLoad() == 0);
   CHECK(appSettings.bootScreenNight == 0);
+}
+
+TEST_CASE_FIXTURE(VisualFixture, "Cursor Graphics row switches between line and brackets and saves") {
+  CHECK(appSettings.cursorBrackets == 0);
+  currentScreen = &screenGraphicsSettings;
+  screenGraphicsSettings.setup(0);
+  screenGraphicsSettings.fullRedraw();
+  ScreenData* table = mockScreenData;
+  REQUIRE(table != nullptr);
+  table->drawField(0, 7, CellState::normal);
+  CHECK(std::string(mockGfxCells[11], 6) == "Cursor");
+  CHECK(std::string(mockGfxCells[11] + 23, 8) == "Line    ");
+  REQUIRE(table->onEdit(0, 7, CellEditAction::tap) == 1);
+  table->drawField(0, 7, CellState::focus);
+  CHECK(std::string(mockGfxCells[11] + 23, 8) == "Brackets");
+  REQUIRE(settingsLoad() == 0);
+  CHECK(appSettings.cursorBrackets == 1);
+  REQUIRE(table->onEdit(0, 7, CellEditAction::tap) == 1);
+  REQUIRE(settingsLoad() == 0);
+  CHECK(appSettings.cursorBrackets == 0);
+  { std::ofstream f(settingsPath); f << "cursorBrackets: 2\n"; }
+  REQUIRE(settingsLoad() == 0);
+  CHECK(appSettings.cursorBrackets == 0);
+}
+
+TEST_CASE_FIXTURE(VisualFixture, "Battery and playback Graphics controls persist and reject invalid values") {
+  CHECK(appSettings.batteryInfoMode == 0);
+  CHECK(appSettings.playbackCounterMode == 0);
+  CHECK(appSettings.playbackBarRows == 16);
+  CHECK(appSettings.playbackBarTicks == 6);
+  currentScreen = &screenGraphicsSettings;
+  screenGraphicsSettings.setup(0);
+  screenGraphicsSettings.fullRedraw();
+  ScreenData* table = mockScreenData;
+  REQUIRE(table != nullptr);
+  CHECK(table->rows == 12);
+  gfxClear();
+  for (int row = 0; row < table->rows; ++row) table->drawField(0, row, CellState::normal);
+  for (int y : {4, 9}) CHECK(std::string(mockGfxCells[y], 31) == std::string(31, ' '));
+  CHECK(std::string(mockGfxCells[12], 12) == "Battery info");
+  CHECK(std::string(mockGfxCells[14], 15) == " - Rows per bar");
+  CHECK(std::string(mockGfxCells[15], 16) == " - Ticks per row");
+  table->drawCursor(0, 10);
+  CHECK(mockCursorY == 14);
+  REQUIRE(table->onEdit(0, 8, CellEditAction::tap) == 1);
+  REQUIRE(table->onEdit(0, 9, CellEditAction::tap) == 1);
+  REQUIRE(table->onEdit(0, 10, CellEditAction::decrease) == 1);
+  REQUIRE(table->onEdit(0, 11, CellEditAction::increase) == 1);
+  CHECK(appSettings.batteryInfoMode == 1);
+  CHECK(appSettings.playbackCounterMode == 1);
+  CHECK(appSettings.playbackBarRows == 15);
+  CHECK(appSettings.playbackBarTicks == 7);
+  table->drawField(0, 8, CellState::focus);
+  CHECK(std::string(mockGfxCells[12] + 23, 7) == "Time   ");
+  table->drawField(0, 9, CellState::focus);
+  CHECK(std::string(mockGfxCells[13] + 23, 4) == "Time");
+  REQUIRE(settingsLoad() == 0);
+  CHECK(appSettings.batteryInfoMode == 1);
+  CHECK(appSettings.playbackCounterMode == 1);
+  CHECK(appSettings.playbackBarRows == 15);
+  CHECK(appSettings.playbackBarTicks == 7);
+  REQUIRE(table->onEdit(0, 8, CellEditAction::tap) == 1);
+  CHECK(appSettings.batteryInfoMode == 2);
+  table->drawField(0, 8, CellState::focus);
+  CHECK(std::string(mockGfxCells[12] + 23, 7) == "Percent");
+  REQUIRE(table->onEdit(0, 8, CellEditAction::tap) == 1);
+  CHECK(appSettings.batteryInfoMode == 0);
+  { std::ofstream f(settingsPath); f << "batteryInfoMode: 3\nplaybackCounterMode: 3\nplaybackBarRows: 0\nplaybackBarTicks: 255\n"; }
+  REQUIRE(settingsLoad() == 0);
+  CHECK(appSettings.batteryInfoMode == 0);
+  CHECK(appSettings.playbackCounterMode == 0);
+  CHECK(appSettings.playbackBarRows == 16);
+  CHECK(appSettings.playbackBarTicks == 6);
+}
+
+TEST_CASE_FIXTURE(VisualFixture, "Battery overlay formats power state and aligns to the right") {
+  screensInitAll();
+  currentScreen = &screenSong;
+  gfxClear();
+  appSettings.batteryInfoMode = 2;
+  mockPowerInfo = {PowerState::onBattery, 87, -1};
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "   87%");
+
+  appResetBatteryInfo();
+  appSettings.batteryInfoMode = 1;
+  mockPowerInfo = {PowerState::onBattery, 87, 8040};
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "  2h14");
+  mockPowerNowSeconds = 60;
+  mockPowerInfo = {PowerState::charging, 88, -1};
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "CHARGE");
+  mockPowerNowSeconds = 120;
+  mockPowerInfo = {PowerState::charged, 100, -1};
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "  FULL");
+  mockPowerNowSeconds = 180;
+  mockPowerInfo = {PowerState::noBattery, -1, -1};
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "      ");
+}
+
+TEST_CASE_FIXTURE(VisualFixture, "Battery time learns actual discharge and resets stale estimates") {
+  screensInitAll();
+  currentScreen = &screenSong;
+  gfxClear();
+  appSettings.batteryInfoMode = 1;
+  mockPowerInfo = {PowerState::onBattery, 80, -1};
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "  4h48");
+  mockPowerNowSeconds = 60;
+  mockPowerInfo.percent = 79;
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "  1h19");
+  for (int minute = 2; minute <= 9; ++minute) {
+    mockPowerNowSeconds = minute * 60;
+    appDraw();
+  }
+  mockPowerNowSeconds = 600;
+  mockPowerInfo.percent = 78;
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "  2h37");
+
+  mockPowerNowSeconds = 660;
+  mockPowerInfo.percent = 76;
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "  3h01");
+  mockPowerNowSeconds = 720;
+  mockPowerInfo.percent = 77;
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "  4h38");
+  mockPowerNowSeconds = 900;
+  mockPowerInfo.percent = 76;
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "  4h34");
+  appSettings.batteryInfoMode = 0;
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "      ");
+}
+
+TEST_CASE_FIXTURE(VisualFixture, "Playback counter holds at stop and resets on the next start") {
+  screensInitAll();
+  currentScreen = &screenSong;
+  gfxClear();
+  auto& status = chipnomadState->uiPlaybackStatus;
+  status.isPlaying = 0;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "000:0 ");
+
+  status.isPlaying = 1;
+  status.midiClockTicks = 0;
+  status.playbackTickMicros = 1000000;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "000:0 ");
+  for (const auto& step : {std::pair<uint64_t, const char*>{1, "000:1 "},
+                           {23, "000:1 "}, {24, "000:2 "}, {48, "000:3 "},
+                           {72, "000:4 "}, {96, "001:1 "}}) {
+    status.midiClockTicks = step.first;
+    appDraw();
+    CHECK(std::string(mockGfxCells[2] + 34, 6) == step.second);
+  }
+  status.midiClockTicks = 191;
+  status.playbackTickMicros = 4000000;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "001:4 ");
+  appSettings.playbackCounterMode = 1;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "00:03 ");
+  status.isPlaying = 0;
+  status.midiClockTicks = 0;
+  status.playbackTickMicros = 6000000;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "00:05 ");
+  status.playbackTickMicros = 9000000;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "00:05 ");
+
+  status.isPlaying = 1;
+  status.playbackTickMicros = 10000000;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "00:00 ");
+  status.midiClockTicks = 192;
+  status.playbackTickMicros = 13000000;
+  appSettings.playbackCounterMode = 0;
+  gfxSetContentRowOffset(2);
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "002:1 ");
+  CHECK(gfxGetContentRowOffset() == 2);
+  appSettings.playbackBarRows = 8;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "004:1 ");
+  status.midiClockTicks = 204;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "004:2 ");
+  appSettings.playbackBarTicks = 3;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "008:3 ");
+  appSettings.playbackBarTicks = 6;
+  status.midiClockTicks = 1000ull * 8 * 6;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "1000:1");
+  status.midiClockTicks = 100000ull * 8 * 6;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "9999:4");
+  appSettings.playbackCounterMode = 1;
+  status.playbackTickMicros = 70000000000ull;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "999:59");
+  appSettings.playbackCounterMode = 2;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "      ");
 }
 
 TEST_CASE_FIXTURE(VisualFixture, "One display choice switches each track and saves bulk choices") {

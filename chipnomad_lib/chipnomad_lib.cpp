@@ -15,6 +15,7 @@
 #include "synth/drum_synth_voice.h"
 #include "synth/mme_voice.h"
 #include "synth/monk_voice.h"
+#include "synth/audio_input_voice.h"
 #include "monk_patch.h"
 #include "synth/sintered_voice.h"
 #include "synth/opll_voice.h"
@@ -33,6 +34,7 @@
 #include "track_bounce.h"
 #include <math.h>
 #include <algorithm>
+#include <initializer_list>
 #include <atomic>
 #include <cmath>
 #include <new>
@@ -40,9 +42,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef CCT_FLFO_MAX_CONTROL_FRAMES
+#define CCT_FLFO_MAX_CONTROL_FRAMES 8
+#endif
+
+#ifdef CCT_EFFECT_REFERENCE_PATH
+static constexpr bool kOptimizeEffectBuses = false;
+#else
+static constexpr bool kOptimizeEffectBuses = true;
+#endif
+
 static void detectAYPitchConflicts(ChipNomadState* state);
 static void updateBraidsVoices(ChipNomadState* state);
 static void updateSampleVoices(ChipNomadState* state);
+static void updateAudioInputVoices(ChipNomadState* state);
 static void updateSoundbankVoices(ChipNomadState* state);
 static void updateSCWFVoices(ChipNomadState* state);
 static void updatePlaitsVoices(ChipNomadState* state);
@@ -62,12 +75,13 @@ static void updateSIDVoices(ChipNomadState* state);
 static void updateSQ80Voices(ChipNomadState*);
 #endif
 static void applyVoiceEvents(ChipNomadState* state, uint64_t dueMicros);
-static int hasAudioRateModulation(const ChipNomadState* state);
-static void updateAudioRateModulations(ChipNomadState* state);
+static int audioRateModulationFrames(const ChipNomadState* state);
+static void updateAudioRateModulations(ChipNomadState* state, int frames);
 static void motionRecordFrame(ChipNomadState* state);
 static int instrumentFXCutoff(uint8_t value);
 static int slewEngineFX(PlaybackTrackState*, FX, int);
 static void updateInsertValues(ChipNomadState*);
+static int effectivePan(ChipNomadState*, int, bool);
 
 static void stopPersonalPreviews(ChipNomadState* state) {
   state->monkPreview->kill();
@@ -290,16 +304,25 @@ class AudioCommandQueue {
     commandTail_.store(tail, std::memory_order_release);
   }
 
-  void publishStatus(const PlaybackState* playback, uint64_t midiClockTicks) {
+  void publishStatus(const PlaybackState* playback, uint64_t midiClockTicks, uint64_t playbackTickMicros) {
     int old = statusPublished_.exchange(-1, std::memory_order_acq_rel);
     if (old >= 0) releasePublished(statusSlots_, old);
     int slot = findFree(statusSlots_);
     if (slot < 0) return;
     PlaybackStatus& status = statusSlots_[slot].value;
     memcpy(status.tracks, playback->tracks, sizeof(status.tracks));
+    for (int track = 0; track < PROJECT_MAX_TRACKS; ++track)
+      for (int lane = 0; lane < INSTRUMENT_LAYER_COUNT; ++lane) {
+        const PlaybackTrackState& source = playback->layerTracks[track][lane];
+        PlaybackLayerStatus& target = status.layerTracks[track][lane];
+        target.instrument = source.note.instrument;
+        target.liveInstrument = source.liveInstrument;
+        memcpy(target.liveControls, source.liveControls, sizeof(target.liveControls));
+      }
     memcpy(status.trackEnabled, playback->trackEnabled, sizeof(status.trackEnabled));
     status.isPlaying = playbackIsPlaying(const_cast<PlaybackState*>(playback));
     status.midiClockTicks = midiClockTicks;
+    status.playbackTickMicros = playbackTickMicros;
     statusSlots_[slot].state.store(kPublished, std::memory_order_release);
     statusPublished_.store(slot, std::memory_order_release);
   }
@@ -612,10 +635,10 @@ static void motionRecordFrame(ChipNomadState* state) {
   }
 }
 
-static void captureVoiceMonitor(ChipNomadState* state, int trackIdx,
+static void captureVoiceMonitor(ChipNomadState* state, int owner,
                                 const float* samples, int frames,
                                 int channels, float envelope) {
-  VoiceMonitor* monitor = &state->voiceMonitors[trackIdx];
+  VoiceMonitor* monitor = &state->voiceMonitors[owner];
   for (int i = 0; i < VOICE_MONITOR_SAMPLES; ++i) {
     int frame = frames > 1 ? (i * (frames - 1)) / (VOICE_MONITOR_SAMPLES - 1) : 0;
     monitor->samples[i] = samples[frame * channels];
@@ -629,9 +652,13 @@ static int resizeMixBuffers(ChipNomadState* state, int requiredSize) {
   float* reverbBuffer = (float*)malloc(requiredSize * sizeof(float));
   float* delayBuffer = (float*)malloc(requiredSize * sizeof(float));
   float* insertBuffer = (float*)malloc((size_t)requiredSize * PROJECT_MAX_TRACKS * sizeof(float));
+  float* audioInputTrackCurrent = (float*)calloc((size_t)requiredSize * PROJECT_MAX_TRACKS, sizeof(float));
+  float* audioInputTrackPrevious = (float*)calloc((size_t)requiredSize * PROJECT_MAX_TRACKS, sizeof(float));
   float* sidechainBuffer = (float*)malloc((size_t)(requiredSize / 2) * PROJECT_MAX_TRACKS * sizeof(float));
-  if (!mixBuffer || !reverbBuffer || !delayBuffer || !insertBuffer || !sidechainBuffer) {
+  if (!mixBuffer || !reverbBuffer || !delayBuffer || !insertBuffer || !audioInputTrackCurrent || !audioInputTrackPrevious || !sidechainBuffer) {
     free(sidechainBuffer);
+    free(audioInputTrackPrevious);
+    free(audioInputTrackCurrent);
     free(insertBuffer);
     free(mixBuffer);
     free(reverbBuffer);
@@ -643,8 +670,12 @@ static int resizeMixBuffers(ChipNomadState* state, int requiredSize) {
   free(state->reverbBuffer);
   free(state->delayBuffer);
   free(state->insertBuffer);
+  free(state->audioInputTrackCurrent);
+  free(state->audioInputTrackPrevious);
   free(state->sidechainBuffer);
   state->insertBuffer = insertBuffer;
+  state->audioInputTrackCurrent = audioInputTrackCurrent;
+  state->audioInputTrackPrevious = audioInputTrackPrevious;
   state->sidechainBuffer = sidechainBuffer;
   state->mixBuffer = mixBuffer;
   state->reverbBuffer = reverbBuffer;
@@ -666,7 +697,63 @@ static float mixerSendGain(uint8_t value) {
 
 static float phraseGain(const PlaybackState* playback, const PlaybackTrackState* track,
                         const Instrument* instrument) {
-  return instrument->volume * playbackVolumeGain(playback, track) / 255.0f;
+  const float layer = track->note.layerGainActive ? track->note.volume1 / 255.0f : 1.0f;
+  return instrument->volume * playbackVolumeGain(playback, track) / 255.0f * layer;
+}
+
+static int voiceOwnerTrack(int owner) {
+  return owner < PROJECT_MAX_TRACKS ? owner : (owner - PROJECT_MAX_TRACKS) / INSTRUMENT_LAYER_COUNT;
+}
+
+static PlaybackTrackState* voiceOwnerState(ChipNomadState* state, int owner) {
+  if (owner < PROJECT_MAX_TRACKS) return &state->playbackState.tracks[owner];
+  int index = owner - PROJECT_MAX_TRACKS;
+  return &state->playbackState.layerTracks[index / INSTRUMENT_LAYER_COUNT][index % INSTRUMENT_LAYER_COUNT];
+}
+
+static int voiceOwnerLimit(const ChipNomadState* state) {
+  return PROJECT_MAX_TRACKS + state->audioProject.tracksCount * INSTRUMENT_LAYER_COUNT;
+}
+
+static bool voiceOwnerValid(const ChipNomadState* state, int owner) {
+  return owner >= PROJECT_MAX_TRACKS || owner < state->audioProject.tracksCount;
+}
+
+static int layerChildPan(ChipNomadState* state, int owner) {
+  const PlaybackTrackState* lane = voiceOwnerState(state, owner);
+  int child = 128;
+  InstrumentType childType = InstrumentType::none;
+  if (lane->note.instrument < PROJECT_MAX_INSTRUMENTS) {
+    const Instrument& instrument = state->audioProject.instruments[lane->note.instrument];
+    child = instrument.pan;
+    childType = instrument.type;
+  }
+  for (const auto& mod : lane->note.modulation) {
+    if (!mod.modulation || instrumentGenericModDestination(childType, mod.modulation->destination) != genericModInstrumentPan) continue;
+    int value = playbackModScaleToRange(mod.outValue, 255);
+    child = modulationIsAdditive(mod.modulation->type) || mod.modulation->type == ModulationType::SLFO ||
+      mod.modulation->type == ModulationType::FLFO ? child + value : value;
+  }
+  return clampInt(child, 0, 255);
+}
+
+static bool processLayerVoiceEQ(ChipNomadState* state, int owner, int slot, float* stereo, int frames) {
+  if (owner < PROJECT_MAX_TRACKS) return false;
+  const PlaybackTrackState* lane = voiceOwnerState(state, owner);
+  if (lane->note.instrument >= PROJECT_MAX_INSTRUMENTS) {
+    state->layerEQActive[owner][slot] = 0;
+    return false;
+  }
+  uint8_t bank = state->audioProject.instruments[lane->note.instrument].eq;
+  if (bank >= PROJECT_EQ_BANKS || !instrumentEQAudible(state->audioProject.eqBanks[bank])) {
+    state->layerEQActive[owner][slot] = 0;
+    return false;
+  }
+  if (!state->layerEQActive[owner][slot]) state->layerEQ[owner][slot].reset();
+  state->layerEQ[owner][slot].configure(state->audioProject.eqBanks[bank]);
+  state->layerEQ[owner][slot].process(stereo, frames);
+  state->layerEQActive[owner][slot] = 1;
+  return true;
 }
 
 static float effectiveTrackSend(ChipNomadState* state, int trackIdx,
@@ -740,6 +827,28 @@ struct TrackPanMix {
   bool active = false;
 };
 
+static void updateAudioInputRoutedTracks(ChipNomadState* state) {
+  uint8_t mask = 0;
+  for (int owner = 0; owner < voiceOwnerLimit(state); ++owner) {
+    if (!voiceOwnerValid(state, owner)) continue;
+    int instrumentIdx = voiceOwnerState(state, owner)->note.instrument;
+    if (instrumentIdx >= PROJECT_MAX_INSTRUMENTS) continue;
+    const Instrument& instrument = state->audioProject.instruments[instrumentIdx];
+    if (instrument.type == InstrumentType::AudioIn && instrument.audioInputSource > InstrumentAudioInputSource::external &&
+        (int)instrument.audioInputSource <= PROJECT_MAX_TRACKS)
+      mask |= (uint8_t)(1u << ((int)instrument.audioInputSource - 1));
+  }
+  const uint8_t added = mask & ~state->audioInputRoutedTrackMask;
+  for (int track = 0; track < PROJECT_MAX_TRACKS; ++track)
+    if (added & (1u << track)) {
+      memset(state->audioInputTrackCurrent + (size_t)track * state->mixBufferSize, 0,
+        (size_t)state->mixBufferSize * sizeof(float));
+      memset(state->audioInputTrackPrevious + (size_t)track * state->mixBufferSize, 0,
+        (size_t)state->mixBufferSize * sizeof(float));
+    }
+  state->audioInputRoutedTrackMask = mask;
+}
+
 static TrackPanMix makeTrackPanMix(ChipNomadState* state, int instrumentPan, int trackPan) {
   TrackPanMix pan;
   if (state->benchmarkBypassPan || (instrumentPan == 128 && trackPan == 128)) return pan;
@@ -757,6 +866,20 @@ static TrackPanMix makeTrackPanMix(ChipNomadState* state, int instrumentPan, int
   return pan;
 }
 
+static TrackPanMix makeVoiceOwnerPanMix(ChipNomadState* state, int owner) {
+  const int track = voiceOwnerTrack(owner);
+  if (owner < PROJECT_MAX_TRACKS)
+    return makeTrackPanMix(state, effectivePan(state, track, true), effectivePan(state, track, false));
+  if (state->benchmarkBypassPan) return {};
+  TrackPanMix pan = makeTrackPanMix(state, 128, effectivePan(state, track, false));
+  pan.active = true;
+  const int child = layerChildPan(state, owner);
+  const int parent = effectivePan(state, track, true);
+  pan.leftGain *= panGain(child, 0) * panGain(parent, 0);
+  pan.rightGain *= panGain(child, 1) * panGain(parent, 1);
+  return pan;
+}
+
 static inline void mixTrackChannel(ChipNomadState* state, int trackIdx,
                                    float* mix, float* reverb, float* delay,
                                    float sample, int sampleIndex, float reverbSend,
@@ -771,9 +894,13 @@ static inline void mixTrackChannel(ChipNomadState* state, int trackIdx,
     state->insertBuffer[(size_t)trackIdx * state->mixBufferSize + sampleIndex] += sample;
     return;
   }
+  const bool routed = state->audioInputRoutedTrackMask & (1u << trackIdx);
+  if (routed)
+    state->audioInputTrackCurrent[(size_t)trackIdx * state->mixBufferSize + sampleIndex] += sample;
   state->audioMonitor->add(trackIdx, sampleIndex, sample);
   if (audioRecorderWantsTrackSample(trackIdx))
     audioRecorderCaptureTrackSample(trackIdx, sampleIndex, sample);
+  if (routed) return;
   float previous = *mix;
   *mix += sample;
   if (reverbSend != 0.0f) *reverb += sample * reverbSend;
@@ -834,9 +961,13 @@ ChipNomadState* chipnomadCreate(void) {
   state->reverbBuffer = (float*)malloc(state->mixBufferSize * sizeof(float));
   state->delayBuffer = (float*)malloc(state->mixBufferSize * sizeof(float));
   state->insertBuffer = (float*)malloc((size_t)state->mixBufferSize * PROJECT_MAX_TRACKS * sizeof(float));
+  state->audioInputTrackCurrent = (float*)calloc((size_t)state->mixBufferSize * PROJECT_MAX_TRACKS, sizeof(float));
+  state->audioInputTrackPrevious = (float*)calloc((size_t)state->mixBufferSize * PROJECT_MAX_TRACKS, sizeof(float));
   state->sidechainBuffer = (float*)malloc((size_t)(state->mixBufferSize / 2) * PROJECT_MAX_TRACKS * sizeof(float));
-  if (!state->mixBuffer || !state->reverbBuffer || !state->delayBuffer || !state->insertBuffer || !state->sidechainBuffer) {
+  if (!state->mixBuffer || !state->reverbBuffer || !state->delayBuffer || !state->insertBuffer || !state->audioInputTrackCurrent || !state->audioInputTrackPrevious || !state->sidechainBuffer) {
     free(state->sidechainBuffer);
+    free(state->audioInputTrackPrevious);
+    free(state->audioInputTrackCurrent);
     free(state->insertBuffer);
     free(state->mixBuffer);
     free(state->reverbBuffer);
@@ -847,7 +978,6 @@ ChipNomadState* chipnomadCreate(void) {
 
   state->audioMonitor = new AudioMonitor();
   state->masterEffects = new MasterEffects();
-  state->masterEffects->init(96000.0f);
 
   state->monkPreview = new MonkSynthVoice();
   state->sidPreview = new SIDVoice();
@@ -873,6 +1003,10 @@ void chipnomadDestroy(ChipNomadState* state) {
       state->chips[i] = nullptr;
     }
   }
+  for (auto*& chip : state->layerAYChips) {
+    delete chip;
+    chip = nullptr;
+  }
 
   delete state->monkPreview;
   delete state->sidPreview;
@@ -884,11 +1018,12 @@ void chipnomadDestroy(ChipNomadState* state) {
   delete state->oplPreview;
   delete state->dx7Preview;
   delete state->opllPreview;
-  for (int i = 0; i < PROJECT_MAX_TRACKS; i++) {
+  for (int i = 0; i < VOICE_OWNER_COUNT; i++) {
     for (int voice = 0; voice < CHORD_MAX_VOICES; ++voice) {
       delete state->braidsVoices[i][voice];
       delete state->soundbankVoices[i][voice];
       delete state->sampleVoices[i][voice];
+      delete state->audioInputVoices[i][voice];
       delete state->scwfVoices[i][voice];
       delete state->plaitsVoices[i][voice];
       delete state->plaitsAltVoices[i][voice];
@@ -914,6 +1049,8 @@ void chipnomadDestroy(ChipNomadState* state) {
   for (auto* chain : state->insertChains) delete chain;
   delete state->masterInsertChain;
   free(state->insertBuffer);
+  free(state->audioInputTrackCurrent);
+  free(state->audioInputTrackPrevious);
   free(state->sidechainBuffer);
   // Cleanup mix buffer
   free(state->mixBuffer);
@@ -928,8 +1065,9 @@ void chipnomadDestroy(ChipNomadState* state) {
 }
 
 template <typename Voice>
-static void syncVoicePool(Voice* (&pool)[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES], bool needed, float rate) {
-  for (auto& track : pool) for (auto*& voice : track) {
+static void syncVoicePool(Voice* (&pool)[VOICE_OWNER_COUNT][CHORD_MAX_VOICES], bool directNeeded, bool layerNeeded, float rate) {
+  for (int owner = 0; owner < VOICE_OWNER_COUNT; ++owner) for (auto*& voice : pool[owner]) {
+    const bool needed = owner < PROJECT_MAX_TRACKS ? directNeeded : layerNeeded;
     if (!needed) { delete voice; voice = nullptr; }
     else {
       if (!voice) voice = new Voice();
@@ -940,7 +1078,7 @@ static void syncVoicePool(Voice* (&pool)[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES], 
 
 struct PreparedInstrumentVoices {
   InstrumentType type;
-  void* voices[PROJECT_MAX_TRACKS * CHORD_MAX_VOICES] = {};
+  void* voices[VOICE_OWNER_COUNT * CHORD_MAX_VOICES] = {};
   MonkSynthVoice* monkPreview = nullptr;
   void (*dispose)(PreparedInstrumentVoices*) = nullptr;
   ~PreparedInstrumentVoices() {
@@ -964,6 +1102,19 @@ static void prepareVoices(PreparedInstrumentVoices* prepared, float rate) {
   }
 }
 
+template <typename Voice>
+static void prepareMissingVoices(PreparedInstrumentVoices* prepared,
+                                 Voice* (&pool)[VOICE_OWNER_COUNT][CHORD_MAX_VOICES], float rate) {
+  for (int owner = 0; owner < PROJECT_MAX_TRACKS; ++owner)
+    for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) {
+      if (pool[owner][slot]) continue;
+      prepared->dispose = disposePreparedVoices<Voice>;
+      Voice* voice = new Voice();
+      prepared->voices[owner * CHORD_MAX_VOICES + slot] = voice;
+      voice->init(rate);
+    }
+}
+
 static InstrumentType voicePoolType(InstrumentType type) {
   switch (type) {
     case InstrumentType::VRC7: return InstrumentType::OPLL;
@@ -981,13 +1132,14 @@ bool chipnomadCanSwitchInstrumentLive(InstrumentType type) {
     case InstrumentType::Braids: case InstrumentType::Plaits:
     case InstrumentType::PlaitsAlt: case InstrumentType::AChChid:
     case InstrumentType::DrumSynth: case InstrumentType::MME:
-    case InstrumentType::Sintered: case InstrumentType::Monk:
+    case InstrumentType::Sintered: case InstrumentType::Monk: case InstrumentType::AudioIn:
     case InstrumentType::OPLL: case InstrumentType::OPL2:
     case InstrumentType::SegaPSG: case InstrumentType::DX7:
     case InstrumentType::GenesisFM: case InstrumentType::SID:
 #if CHOOCHOO_EXPERIMENTAL_SQ80ESQ
     case InstrumentType::SQ80ESQ:
 #endif
+    case InstrumentType::Layer:
       return true;
     default: return false;
   }
@@ -1001,37 +1153,40 @@ PreparedInstrumentVoices* chipnomadPrepareInstrumentVoices(ChipNomadState* state
   const float rate = (float)state->sampleRate;
   switch (type) {
     case InstrumentType::Braids:
-      if (!state->braidsVoices[0][0]) prepareVoices<BraidsVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->braidsVoices, rate); break;
     case InstrumentType::Plaits:
-      if (!state->plaitsVoices[0][0]) prepareVoices<PlaitsVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->plaitsVoices, rate); break;
     case InstrumentType::PlaitsAlt:
-      if (!state->plaitsAltVoices[0][0]) prepareVoices<PlaitsAltVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->plaitsAltVoices, rate); break;
     case InstrumentType::AChChid:
-      if (!state->achchidVoices[0][0]) prepareVoices<AChChidVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->achchidVoices, rate); break;
+    case InstrumentType::AudioIn:
+      prepareMissingVoices(prepared, state->audioInputVoices, rate);
+      break;
     case InstrumentType::DrumSynth:
-      if (!state->drumSynthVoices[0][0]) prepareVoices<DrumSynthVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->drumSynthVoices, rate); break;
     case InstrumentType::MME:
-      if (!state->mmeVoices[0][0]) prepareVoices<MMEVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->mmeVoices, rate); break;
     case InstrumentType::Sintered:
-      if (!state->sinteredVoices[0][0]) prepareVoices<SinteredVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->sinteredVoices, rate); break;
     case InstrumentType::OPLL:
-      if (!state->opllVoices[0][0]) prepareVoices<OPLLVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->opllVoices, rate); break;
     case InstrumentType::OPL2:
-      if (!state->oplVoices[0][0]) prepareVoices<OPLVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->oplVoices, rate); break;
     case InstrumentType::SegaPSG:
-      if (!state->simpleChipVoices[0][0]) prepareVoices<SimpleChipVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->simpleChipVoices, rate); break;
     case InstrumentType::GenesisFM:
-      if (!state->fourOpVoices[0][0]) prepareVoices<FourOpVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->fourOpVoices, rate); break;
     case InstrumentType::SID:
-      if (!state->sidVoices[0][0]) prepareVoices<SIDVoice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->sidVoices, rate); break;
 #if CHOOCHOO_EXPERIMENTAL_SQ80ESQ
     case InstrumentType::SQ80ESQ:
-      if (!state->sq80Voices[0][0]) prepareVoices<SQ80Voice>(prepared, rate); break;
+      prepareMissingVoices(prepared, state->sq80Voices, rate); break;
 #endif
     case InstrumentType::DX7:
-      if (!state->dx7Parts[0]) {
-        prepared->dispose = disposePreparedVoices<DX7Part>;
-        for (int track = 0; track < PROJECT_MAX_TRACKS; ++track) {
+      prepared->dispose = disposePreparedVoices<DX7Part>;
+      for (int track = 0; track < PROJECT_MAX_TRACKS; ++track) {
+        if (!state->dx7Parts[track]) {
           auto* part = new DX7Part();
           prepared->voices[track] = part;
           part->init(rate);
@@ -1039,14 +1194,23 @@ PreparedInstrumentVoices* chipnomadPrepareInstrumentVoices(ChipNomadState* state
       }
       break;
     case InstrumentType::Monk:
-      if (!state->monkVoices[0][0]) {
-        prepared->monkPreview = new MonkSynthVoice();
-        prepared->monkPreview->init(rate);
+      {
+        bool missing = false, any = false;
+        for (int owner = 0; owner < PROJECT_MAX_TRACKS; ++owner)
+          for (auto* voice : state->monkVoices[owner]) { if (!voice) missing = true; else any = true; }
+        if (!missing) break;
+        if (!any) {
+          prepared->monkPreview = new MonkSynthVoice();
+          prepared->monkPreview->init(rate);
+        }
+        MonkSynthVoice* shared = any ? state->monkPreview : prepared->monkPreview;
         prepared->dispose = disposePreparedVoices<MonkSynthVoice>;
-        for (void*& slot : prepared->voices) {
+        for (int index = 0; index < PROJECT_MAX_TRACKS * CHORD_MAX_VOICES; ++index) {
+          void*& slot = prepared->voices[index];
+          if (state->monkVoices[index / CHORD_MAX_VOICES][index % CHORD_MAX_VOICES]) continue;
           auto* voice = new MonkSynthVoice();
           slot = voice;
-          voice->init(rate, prepared->monkPreview);
+          voice->init(rate, shared);
         }
       }
       break;
@@ -1057,12 +1221,12 @@ PreparedInstrumentVoices* chipnomadPrepareInstrumentVoices(ChipNomadState* state
 }
 
 template <typename Voice>
-static void installVoices(Voice* (&pool)[PROJECT_MAX_TRACKS][CHORD_MAX_VOICES],
+static void installVoices(Voice* (&pool)[VOICE_OWNER_COUNT][CHORD_MAX_VOICES],
                           PreparedInstrumentVoices* prepared) {
-  for (int track = 0; track < PROJECT_MAX_TRACKS; ++track)
+  for (int track = 0; track < VOICE_OWNER_COUNT; ++track)
     for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) {
       int index = track * CHORD_MAX_VOICES + slot;
-      pool[track][slot] = static_cast<Voice*>(prepared->voices[index]);
+      if (prepared->voices[index]) pool[track][slot] = static_cast<Voice*>(prepared->voices[index]);
       prepared->voices[index] = nullptr;
     }
 }
@@ -1079,6 +1243,7 @@ void chipnomadInstallInstrumentVoices(ChipNomadState* state, PreparedInstrumentV
     case InstrumentType::Plaits: installVoices(state->plaitsVoices, prepared); break;
     case InstrumentType::PlaitsAlt: installVoices(state->plaitsAltVoices, prepared); break;
     case InstrumentType::AChChid: installVoices(state->achchidVoices, prepared); break;
+    case InstrumentType::AudioIn: installVoices(state->audioInputVoices, prepared); break;
     case InstrumentType::DrumSynth: installVoices(state->drumSynthVoices, prepared); break;
     case InstrumentType::MME: installVoices(state->mmeVoices, prepared); break;
     case InstrumentType::Sintered: installVoices(state->sinteredVoices, prepared); break;
@@ -1091,17 +1256,20 @@ void chipnomadInstallInstrumentVoices(ChipNomadState* state, PreparedInstrumentV
     case InstrumentType::SQ80ESQ: installVoices(state->sq80Voices, prepared); break;
 #endif
     case InstrumentType::Monk:
-      delete state->monkPreview;
-      state->monkPreview = prepared->monkPreview;
-      prepared->monkPreview = nullptr;
+      if (prepared->monkPreview) {
+        delete state->monkPreview;
+        state->monkPreview = prepared->monkPreview;
+        prepared->monkPreview = nullptr;
+      }
       installVoices(state->monkVoices, prepared);
       break;
     case InstrumentType::DX7:
-      for (int track = 0; track < PROJECT_MAX_TRACKS; ++track) {
-        state->dx7Parts[track] = static_cast<DX7Part*>(prepared->voices[track]);
+      for (int track = 0; track < VOICE_OWNER_COUNT; ++track) {
+        if (prepared->voices[track]) state->dx7Parts[track] = static_cast<DX7Part*>(prepared->voices[track]);
         prepared->voices[track] = nullptr;
         for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot)
-          state->dx7Voices[track][slot] = &state->dx7Parts[track]->voices[slot];
+          state->dx7Voices[track][slot] = state->dx7Parts[track]
+            ? &state->dx7Parts[track]->voices[slot] : nullptr;
       }
       break;
     default: break;
@@ -1120,7 +1288,17 @@ void chipnomadInitChips(ChipNomadState* state, int sampleRate, ChipFactory facto
     if (type < static_cast<int>(InstrumentType::totalCount)) used[type] = true;
   }
   auto has = [&](InstrumentType type) { return used[static_cast<int>(type)]; };
-  const bool hasMonk = has(InstrumentType::Monk);
+  bool layered[static_cast<int>(InstrumentType::totalCount)] = {};
+  for (const auto& instrument : state->audioProject.instruments) {
+    if (instrument.type != InstrumentType::Layer) continue;
+    for (const auto& entry : instrument.chip.layer.entries)
+      if (entry.instrument < PROJECT_MAX_INSTRUMENTS) {
+        int type = (int)voicePoolType(state->audioProject.instruments[entry.instrument].type);
+        if (type > 0 && type < (int)InstrumentType::totalCount) layered[type] = true;
+      }
+  }
+  auto inLayer = [&](InstrumentType type) { return layered[(int)voicePoolType(type)]; };
+  const bool hasMonk = has(InstrumentType::Monk) || inLayer(InstrumentType::Monk);
 
   // Cleanup existing chips if already initialized
   if (state->sampleRate > 0) {
@@ -1130,12 +1308,19 @@ void chipnomadInitChips(ChipNomadState* state, int sampleRate, ChipFactory facto
         state->chips[i] = nullptr;
       }
     }
+    for (auto*& chip : state->layerAYChips) {
+      delete chip;
+      chip = nullptr;
+    }
   }
 
   // Zero the entire chips array for safety
   memset(state->chips, 0, sizeof(state->chips));
+  memset(state->layerAYChips, 0, sizeof(state->layerAYChips));
   state->sampleRate = sampleRate;
   state->masterEffects->init((float)sampleRate);
+  state->masterEQ.init((float)sampleRate);
+  state->masterEQActive = 0;
   delete state->masterInsertChain;
   state->masterInsertChain = nullptr;
   for (auto*& chain : state->insertChains) {
@@ -1150,57 +1335,71 @@ void chipnomadInitChips(ChipNomadState* state, int sampleRate, ChipFactory facto
     state->masterInsertChain->sync(state->audioProject.masterInserts, &state->masterInsertAutomation);
   if (hasMonk) state->monkPreview->init((float)sampleRate);
   else state->monkPreview->unload();
-  state->sidPreview->init((float)sampleRate);
+  // Only reconfigure previews already used; first use initializes the others
+  // on the producer thread while the host holds its audio lock.
+  if (state->nativePreviewReady & 1) state->sidPreview->init((float)sampleRate);
+  if (state->nativePreviewReady & 2) state->simpleChipPreview->init((float)sampleRate);
+  if (state->nativePreviewReady & 4) state->fourOpPreview->init((float)sampleRate);
+  if (state->nativePreviewReady & 8) state->oplPreview->init((float)sampleRate);
+  if (state->nativePreviewReady & 16) state->dx7Preview->init((float)sampleRate);
+  if (state->nativePreviewReady & 32) state->opllPreview->init((float)sampleRate);
+  state->opllPreviewTrack = -1;
 #if CHOOCHOO_EXPERIMENTAL_SQ80ESQ
-  state->sq80Preview->init((float)sampleRate);
+  if (state->nativePreviewReady & 64) state->sq80Preview->init((float)sampleRate);
 #endif
-  state->simpleChipPreview->init((float)sampleRate);
-  state->fourOpPreview->init((float)sampleRate);
-  state->oplPreview->init((float)sampleRate);
-  state->dx7Preview->init((float)sampleRate);
-  state->opllPreview->init((float)sampleRate); state->opllPreviewTrack = -1;
   const float rate = (float)sampleRate;
-  syncVoicePool(state->braidsVoices, has(InstrumentType::Braids), rate);
+  syncVoicePool(state->braidsVoices, has(InstrumentType::Braids), inLayer(InstrumentType::Braids), rate);
   if (state->braidsVoices[0][0]) chipnomadSetBraidsSettings(state, state->braidsBits,
     state->braidsDrift, state->braidsSignature, state->braidsSignatureSeed);
-  syncVoicePool(state->soundbankVoices, has(InstrumentType::SoundFont), rate);
-  syncVoicePool(state->sampleVoices, has(InstrumentType::Sample), rate);
-  syncVoicePool(state->scwfVoices, has(InstrumentType::SCWF) || has(InstrumentType::BYOWTBL), rate);
-  syncVoicePool(state->plaitsVoices, has(InstrumentType::Plaits), rate);
-  syncVoicePool(state->plaitsAltVoices, has(InstrumentType::PlaitsAlt), rate);
-  syncVoicePool(state->achchidVoices, has(InstrumentType::AChChid), rate);
-  syncVoicePool(state->drumSynthVoices, has(InstrumentType::DrumSynth), rate);
-  syncVoicePool(state->mmeVoices, has(InstrumentType::MME), rate);
-  syncVoicePool(state->sidVoices, has(InstrumentType::SID), rate);
+  syncVoicePool(state->soundbankVoices, has(InstrumentType::SoundFont), inLayer(InstrumentType::SoundFont), rate);
+  syncVoicePool(state->sampleVoices, has(InstrumentType::Sample), inLayer(InstrumentType::Sample), rate);
+  syncVoicePool(state->audioInputVoices, has(InstrumentType::AudioIn), inLayer(InstrumentType::AudioIn), rate);
+  syncVoicePool(state->scwfVoices, has(InstrumentType::SCWF) || has(InstrumentType::BYOWTBL), inLayer(InstrumentType::SCWF) || inLayer(InstrumentType::BYOWTBL), rate);
+  syncVoicePool(state->plaitsVoices, has(InstrumentType::Plaits), inLayer(InstrumentType::Plaits), rate);
+  syncVoicePool(state->plaitsAltVoices, has(InstrumentType::PlaitsAlt), inLayer(InstrumentType::PlaitsAlt), rate);
+  syncVoicePool(state->achchidVoices, has(InstrumentType::AChChid), inLayer(InstrumentType::AChChid), rate);
+  syncVoicePool(state->drumSynthVoices, has(InstrumentType::DrumSynth), inLayer(InstrumentType::DrumSynth), rate);
+  syncVoicePool(state->mmeVoices, has(InstrumentType::MME), inLayer(InstrumentType::MME), rate);
+  syncVoicePool(state->sidVoices, has(InstrumentType::SID), inLayer(InstrumentType::SID), rate);
 #if CHOOCHOO_EXPERIMENTAL_SQ80ESQ
-  syncVoicePool(state->sq80Voices, has(InstrumentType::SQ80ESQ), rate);
+  syncVoicePool(state->sq80Voices, has(InstrumentType::SQ80ESQ), inLayer(InstrumentType::SQ80ESQ), rate);
 #endif
-  syncVoicePool(state->simpleChipVoices, has(InstrumentType::SegaPSG) || has(InstrumentType::GBPulse) || has(InstrumentType::GBNoise), rate);
-  syncVoicePool(state->fourOpVoices, has(InstrumentType::GenesisFM) || has(InstrumentType::ArcadeFM), rate);
-  syncVoicePool(state->oplVoices, has(InstrumentType::OPL2) || has(InstrumentType::OPL3), rate);
-  syncVoicePool(state->opllVoices, has(InstrumentType::OPLL) || has(InstrumentType::VRC7), rate);
-  syncVoicePool(state->sinteredVoices, has(InstrumentType::Sintered), rate);
-  for (int i = 0; i < PROJECT_MAX_TRACKS; ++i) {
-    if (!has(InstrumentType::DX7)) { delete state->dx7Parts[i]; state->dx7Parts[i] = nullptr; }
+  syncVoicePool(state->simpleChipVoices, has(InstrumentType::SegaPSG) || has(InstrumentType::GBPulse) || has(InstrumentType::GBNoise), inLayer(InstrumentType::SegaPSG), rate);
+  syncVoicePool(state->fourOpVoices, has(InstrumentType::GenesisFM) || has(InstrumentType::ArcadeFM), inLayer(InstrumentType::GenesisFM), rate);
+  syncVoicePool(state->oplVoices, has(InstrumentType::OPL2) || has(InstrumentType::OPL3), inLayer(InstrumentType::OPL2), rate);
+  syncVoicePool(state->opllVoices, has(InstrumentType::OPLL) || has(InstrumentType::VRC7), inLayer(InstrumentType::OPLL), rate);
+  syncVoicePool(state->sinteredVoices, has(InstrumentType::Sintered), inLayer(InstrumentType::Sintered), rate);
+  const bool directDX7 = has(InstrumentType::DX7), layerDX7 = inLayer(InstrumentType::DX7);
+  for (int i = 0; i < VOICE_OWNER_COUNT; ++i) {
+    const bool needed = i < PROJECT_MAX_TRACKS ? directDX7 : layerDX7;
+    if (!needed) { delete state->dx7Parts[i]; state->dx7Parts[i] = nullptr; }
     else {
       if (!state->dx7Parts[i]) state->dx7Parts[i] = new DX7Part();
       state->dx7Parts[i]->init(rate);
     }
     for (int voice = 0; voice < CHORD_MAX_VOICES; ++voice)
       state->dx7Voices[i][voice] = state->dx7Parts[i] ? &state->dx7Parts[i]->voices[voice] : nullptr;
+    for (int voice = 0; voice < CHORD_MAX_VOICES; ++voice)
+      state->layerEQ[i][voice].init(rate);
+    memset(state->layerEQActive[i], 0, sizeof(state->layerEQActive[i]));
   }
   for (int i = 0; i < PROJECT_MAX_TRACKS; i++) {
     state->trackTilt[i].init((float)sampleRate);
+    state->trackEQ[i].init((float)sampleRate);
+    state->trackEQActive[i] = 0;
     state->insertChains[i] = new(std::nothrow) InsertChain((float)sampleRate);
     if (state->insertChains[i]) state->insertChains[i]->sync(state->audioProject.trackInserts[i], &state->playbackState.tracks[i].inserts);
     state->insertResetSeen[i] = state->playbackState.tracks[i].insertReset;
+  }
+  const bool directMonk = has(InstrumentType::Monk), layerMonk = inLayer(InstrumentType::Monk);
+  for (int i = 0; i < VOICE_OWNER_COUNT; ++i)
     for (int voice = 0; voice < CHORD_MAX_VOICES; ++voice) {
-      if (hasMonk) {
+      const bool needed = i < PROJECT_MAX_TRACKS ? directMonk : layerMonk;
+      if (needed) {
         if (!state->monkVoices[i][voice]) state->monkVoices[i][voice] = new MonkSynthVoice();
         state->monkVoices[i][voice]->init(rate, state->monkPreview);
       } else { delete state->monkVoices[i][voice]; state->monkVoices[i][voice] = nullptr; }
     }
-  }
 
   state->audioCommands->initializeBeads(state);
 
@@ -1211,18 +1410,34 @@ void chipnomadInitChips(ChipNomadState* state, int sampleRate, ChipFactory facto
   for (int i = 0; i < state->audioProject.chipsCount; i++) {
     state->chips[i] = chipFactory(i, sampleRate, state->audioProject.chipSetup);
   }
+  const bool layerAY = inLayer(InstrumentType::AY1) || inLayer(InstrumentType::AY2) ||
+    inLayer(InstrumentType::AYSample);
+  if (layerAY) {
+    for (int owner = PROJECT_MAX_TRACKS; owner < VOICE_OWNER_COUNT; ++owner)
+      state->layerAYChips[owner] = chipFactory((owner - PROJECT_MAX_TRACKS) / INSTRUMENT_LAYER_COUNT,
+                                               sampleRate, state->audioProject.chipSetup);
+  }
 }
 
-static int hasAudioRateModulation(const ChipNomadState* state) {
+static int audioRateModulationFrames(const ChipNomadState* state) {
+  int frames = CCT_FLFO_MAX_CONTROL_FRAMES;
+  bool active = false;
   for (int trackIdx = 0; trackIdx < state->audioProject.tracksCount; ++trackIdx) {
-    const PlaybackTrackState* track = &state->playbackState.tracks[trackIdx];
-    for (int i = 0; i < 4; ++i) {
-      const PlaybackModState* mod = &track->note.modulation[i];
-      if (mod->modulation && mod->modulation->type == ModulationType::FLFO &&
-          mod->modulation->destination != 0) return 1;
+    const PlaybackTrackState* tracks[1 + INSTRUMENT_LAYER_COUNT] = {
+      &state->playbackState.tracks[trackIdx],
+      &state->playbackState.layerTracks[trackIdx][0], &state->playbackState.layerTracks[trackIdx][1],
+      &state->playbackState.layerTracks[trackIdx][2]};
+    for (const PlaybackTrackState* track : tracks) {
+      for (int i = 0; i < 4; ++i) {
+        const PlaybackModState* mod = &track->note.modulation[i];
+        if (!mod->modulation || mod->modulation->type != ModulationType::FLFO ||
+            mod->modulation->destination == 0) continue;
+        active = true;
+        frames = std::min(frames, playbackModAudioControlFrames(mod, (float)state->sampleRate));
+      }
     }
   }
-  return 0;
+  return active ? frames : 0;
 }
 
 int chipnomadReserveRenderBuffers(ChipNomadState* state, int frames) {
@@ -1332,14 +1547,18 @@ static void applyVoicePostModulations(const PlaybackTrackState* track, Instrumen
   for (int i = 0; i < 7; ++i) *values[i] = clampInt(*values[i], 0, 255);
 }
 
-static void updateAudioRateModulations(ChipNomadState* state) {
+static void updateAudioRateModulations(ChipNomadState* state, int frames) {
   for (int trackIdx = 0; trackIdx < state->audioProject.tracksCount; ++trackIdx) {
-    PlaybackTrackState* track = &state->playbackState.tracks[trackIdx];
-    for (int i = 0; i < 4; ++i)
-      playbackModNextAudio(&track->note.modulation[i], (float)state->sampleRate);
+    PlaybackTrackState* tracks[1 + INSTRUMENT_LAYER_COUNT] = {
+      &state->playbackState.tracks[trackIdx],
+      &state->playbackState.layerTracks[trackIdx][0], &state->playbackState.layerTracks[trackIdx][1],
+      &state->playbackState.layerTracks[trackIdx][2]};
+    for (PlaybackTrackState* track : tracks)
+      for (int i = 0; i < 4; ++i)
+        playbackModNextAudioFrames(&track->note.modulation[i], (float)state->sampleRate, frames);
   }
   updateSoundbankVoices(state);
-  updateSampleVoices(state);
+  updateSampleVoices(state); updateAudioInputVoices(state);
   updateSCWFVoices(state);
   updateBraidsVoices(state);
   updatePlaitsVoices(state);
@@ -1402,6 +1621,14 @@ static int advancePlaybackFrame(ChipNomadState* state, uint64_t dueMicros) {
     if (state->playbackState.tracks[t].note.noteTriggered && state->insertChains[t])
       state->insertChains[t]->trigger();
   const int isPlaying = playbackIsPlaying(&state->playbackState);
+  // Auditioning a note/row is not a transport start for external gear.
+  int transportPlaying = 0;
+  for (int t = 0; t < state->audioProject.tracksCount; ++t) {
+    const auto mode = state->playbackState.tracks[t].mode;
+    if (mode != PlaybackMode::stopped && mode != PlaybackMode::phraseRow)
+      transportPlaying = 1;
+  }
+  midiRouterMasterTick(state->midiRouter, transportPlaying, dueMicros);
   // Mute/solo changes gate the mix in either direction. Correct their output
   // boundary just like a stop, without altering voice or transport state.
   // Repeated settings and changes to unused tracks leave normal audio alone.
@@ -1412,32 +1639,58 @@ static int advancePlaybackFrame(ChipNomadState* state, uint64_t dueMicros) {
   else if (wasPlaying) state->midiClockTicks++;
   motionRecordFrame(state);
   if (allTracksStopped) playbackUpdateLiveStickModulation(&state->playbackState, axes, enabled);
+  // Only engines that report live controls may keep a bar moving. A track
+  // can retain its instrument number when that instrument changes type.
+  for (int t = 0; t < state->audioProject.tracksCount; ++t)
+    state->playbackState.tracks[t].liveInstrument = EMPTY_VALUE_8;
   updateSoundbankVoices(state);
-  updateSampleVoices(state); updateSCWFVoices(state); updateBraidsVoices(state);
-  updatePlaitsVoices(state); updatePlaitsAltVoices(state); updateAChChidVoices(state); updateDrumSynthVoices(state); updateMMEVoices(state); updateMonkVoices(state); updateSinteredVoices(state); updateOPLLVoices(state); updateOPLVoices(state); updateFourOpVoices(state); updateSimpleChipVoices(state); updateSIDVoices(state); updateDX7Voices(state);
+  updateSampleVoices(state); updateAudioInputVoices(state); updateSCWFVoices(state); updateBraidsVoices(state);
+  updatePlaitsVoices(state); updatePlaitsAltVoices(state); updateAChChidVoices(state); updateDrumSynthVoices(state);
+  updateMMEVoices(state); updateMonkVoices(state); updateSinteredVoices(state); updateOPLLVoices(state); updateOPLVoices(state); updateFourOpVoices(state); updateSimpleChipVoices(state); updateSIDVoices(state); updateDX7Voices(state);
 #if CHOOCHOO_EXPERIMENTAL_SQ80ESQ
   updateSQ80Voices(state);
 #endif
- applyVoiceEvents(state, dueMicros);
+  applyVoiceEvents(state, dueMicros);
+  for (int t = 0; t < state->audioProject.tracksCount; ++t) {
+    PlaybackTrackState& track = state->playbackState.tracks[t];
+    if (track.note.instrument < PROJECT_MAX_INSTRUMENTS &&
+        state->audioProject.instruments[track.note.instrument].type == InstrumentType::Layer)
+      track.liveInstrument = track.note.instrument;
+  }
   if (state->audioOverload > 0) state->audioOverload--;
   for (int i = 0; i < PROJECT_MAX_TRACKS; ++i)
     if (state->trackClipping[i] > 0) state->trackClipping[i]--;
   updateInsertValues(state);
   detectAYPitchConflicts(state);
-  state->audioCommands->publishStatus(&state->playbackState, state->midiClockTicks);
+  state->audioCommands->publishStatus(&state->playbackState, state->midiClockTicks, dueMicros);
   if (playbackIsPlaying(&state->playbackState) && state->opllPreviewTrack >= 0) {
     stopPersonalPreviews(state);state->sidPreview->kill();state->fourOpPreview->kill();state->dx7Preview->kill();state->opllPreview->kill(); state->oplPreview->kill();state->simpleChipPreview->kill(); state->opllPreviewTrack = -1;
   }
   return allTracksStopped && state->opllPreviewTrack < 0 && !state->masterEffects->tailActive();
 }
 
-static int prepareRenderChunk(ChipNomadState* state, float* output, int frames) {
-  for (int i = 0; i < state->audioProject.tracksCount; ++i) state->voiceMonitors[i].active = 0;
+static void activeEffectBuses(ChipNomadState* state, bool* reverb, bool* delay) {
+  *reverb = state->masterEffects->reverbTailActive();
+  *delay = state->masterEffects->delayTailActive();
+  for (int i = 0; i < state->audioProject.tracksCount; ++i) {
+    *reverb |= effectiveTrackSend(state, i, true) > 0.0f;
+    *delay |= effectiveTrackSend(state, i, false) > 0.0f;
+  }
+  *reverb |= *delay && state->audioProject.delayReverbSend > 0;
+}
+
+static int prepareRenderChunk(ChipNomadState* state, float* output, int frames,
+                              bool* hasReverb, bool* hasDelay) {
+  for (int i = 0; i < VOICE_OWNER_COUNT; ++i) state->voiceMonitors[i].active = 0;
   int requiredSize = frames * 2;
   if (requiredSize > state->mixBufferSize) {
     state->audioCommands->setRenderBufferOverflow();
     return 0;
   }
+  for (int t = 0; t < state->audioProject.tracksCount; ++t)
+    if (state->audioInputRoutedTrackMask & (1u << t))
+      memset(state->audioInputTrackCurrent + (size_t)t * state->mixBufferSize, 0,
+        (size_t)requiredSize * sizeof(float));
   state->sidechainSourceMask = 0;
   state->masterSidechainExcludeMask = 0;
   for (int t = 0; t < state->audioProject.tracksCount; ++t)
@@ -1461,14 +1714,26 @@ static int prepareRenderChunk(ChipNomadState* state, float* output, int frames) 
       state->masterSidechainExcludeMask &= ~(1u << t);
     }
   for (int t = 0; t < PROJECT_MAX_TRACKS; ++t) {
+    const uint8_t instrument = state->playbackState.tracks[t].note.instrument;
+    const uint8_t bank = instrument < PROJECT_MAX_INSTRUMENTS ? state->audioProject.instruments[instrument].eq : EMPTY_VALUE_8;
+    const bool eq = t < state->audioProject.tracksCount && bank < PROJECT_EQ_BANKS &&
+      instrumentEQAudible(state->audioProject.eqBanks[bank]);
+    if (eq) {
+      if (!state->trackEQActive[t]) state->trackEQ[t].reset();
+      state->trackEQ[t].configure(state->audioProject.eqBanks[bank]);
+    }
+    state->trackEQActive[t] = eq;
     state->insertActive[t] = state->insertChains[t] &&
-      (state->insertChains[t]->active() || (state->sidechainSourceMask & (1u << t)));
+      (state->insertChains[t]->active() || (state->sidechainSourceMask & (1u << t)) || eq);
     if (state->insertActive[t]) memset(state->insertBuffer + (size_t)t * state->mixBufferSize, 0, requiredSize * sizeof(float));
   }
   state->audioMonitor->beginChunk(frames);
   memset(output, 0, requiredSize * sizeof(float));
-  memset(state->reverbBuffer, 0, requiredSize * sizeof(float));
-  memset(state->delayBuffer, 0, requiredSize * sizeof(float));
+  activeEffectBuses(state, hasReverb, hasDelay);
+  if (!kOptimizeEffectBuses || *hasReverb)
+    memset(state->reverbBuffer, 0, requiredSize * sizeof(float));
+  if (!kOptimizeEffectBuses || *hasDelay)
+    memset(state->delayBuffer, 0, requiredSize * sizeof(float));
   return 1;
 }
 
@@ -1477,6 +1742,13 @@ static const float* sidechainFor(ChipNomadState* state, int detect) {
   return source >= 0 && source < state->audioProject.tracksCount &&
          (state->sidechainSourceMask & (1u << source))
     ? state->sidechainBuffer + (size_t)source * (state->mixBufferSize / 2) : nullptr;
+}
+
+// Instrument EQ comes first on the track, so sidechains and inserts hear it.
+static void processTrackEQ(ChipNomadState* state, int frames) {
+  for (int t = 0; t < state->audioProject.tracksCount; ++t)
+    if (state->trackEQActive[t] && state->insertActive[t])
+      state->trackEQ[t].process(state->insertBuffer + (size_t)t * state->mixBufferSize, frames);
 }
 
 static void captureSidechains(ChipNomadState* state, int frames) {
@@ -1514,28 +1786,60 @@ static void renderChipTracks(ChipNomadState* state, float* output, int frames) {
                     rendered[i * 2] * gain, rendered[i * 2 + 1] * gain,
                     i, reverbSend, delaySend, pan);
   }
+  for (int owner = PROJECT_MAX_TRACKS; owner < voiceOwnerLimit(state); ++owner) {
+    if (!voiceOwnerValid(state, owner)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, owner);
+    if (track->note.instrument >= PROJECT_MAX_INSTRUMENTS) continue;
+    InstrumentType type = state->audioProject.instruments[track->note.instrument].type;
+    if (type != InstrumentType::AY1 && type != InstrumentType::AY2 && type != InstrumentType::AYSample) continue;
+    SoundChip* chip = state->layerAYChips[owner];
+    const int physicalTrack = voiceOwnerTrack(owner);
+    if (!chip || !state->playbackState.trackEnabled[physicalTrack]) continue;
+    float* rendered = state->mixBuffer;
+    chip->render(rendered, frames);
+    processLayerVoiceEQ(state, owner, 0, rendered, frames);
+    captureVoiceMonitor(state, owner, rendered, frames, 2, 1.0f);
+    captureVoiceMonitor(state, physicalTrack, rendered, frames, 2, 1.0f);
+    float gain = state->audioProject.trackVolume[physicalTrack] / 100.0f *
+      state->audioProject.instruments[track->note.instrument].volume / 255.0f * track->note.volume1 / 255.0f;
+    float reverbSend = effectiveTrackSend(state, physicalTrack, true);
+    float delaySend = effectiveTrackSend(state, physicalTrack, false);
+    TrackPanMix pan = makeVoiceOwnerPanMix(state, owner);
+    for (int i = 0; i < frames; ++i)
+      mixTrackFrame(state, physicalTrack, output, state->reverbBuffer, state->delayBuffer,
+                    rendered[i * 2] * gain, rendered[i * 2 + 1] * gain,
+                    i, reverbSend, delaySend, pan);
+  }
 }
 
 template <typename Voice>
 static void renderMonoVoiceTracks(ChipNomadState* state, Voice* const voices[][CHORD_MAX_VOICES], float* output, int frames) {
-  for (int trackIdx = 0; trackIdx < state->audioProject.tracksCount; ++trackIdx) {
+  for (int owner = 0; owner < voiceOwnerLimit(state); ++owner) {
+    if (!voiceOwnerValid(state, owner)) continue;
+    const int trackIdx = voiceOwnerTrack(owner);
+    PlaybackTrackState* voiceTrack = voiceOwnerState(state, owner);
     if (!state->playbackState.trackEnabled[trackIdx]) continue;
-    for (int slot = 0; slot < state->playbackState.tracks[trackIdx].chordVoiceCount; ++slot) {
-      Voice* voice = voices[trackIdx][slot];
+    for (int slot = 0; slot < voiceTrack->chordVoiceCount; ++slot) {
+      Voice* voice = voices[owner][slot];
       if (!voice || !voice->active()) continue;
       float* rendered = state->mixBuffer;
       voice->render(rendered, frames);
-      captureVoiceMonitor(state, trackIdx, rendered, frames, 1, voice->envelopeLevel());
+      if (owner >= PROJECT_MAX_TRACKS) {
+        for (int i = frames - 1; i >= 0; --i) rendered[i * 2] = rendered[i * 2 + 1] = rendered[i];
+        processLayerVoiceEQ(state, owner, slot, rendered, frames);
+      }
+      captureVoiceMonitor(state, owner, rendered, frames, owner >= PROJECT_MAX_TRACKS ? 2 : 1, voice->envelopeLevel());
+      if (owner >= PROJECT_MAX_TRACKS)
+        captureVoiceMonitor(state, trackIdx, rendered, frames, 2, voice->envelopeLevel());
       float trackGain = state->audioProject.trackVolume[trackIdx] / 100.0f;
       float reverbSend = effectiveTrackSend(state, trackIdx, true);
       float delaySend = effectiveTrackSend(state, trackIdx, false);
-      int instrumentPan = effectivePan(state, trackIdx, true);
-      int trackPan = effectivePan(state, trackIdx, false);
-      TrackPanMix pan = makeTrackPanMix(state, instrumentPan, trackPan);
+      TrackPanMix pan = makeVoiceOwnerPanMix(state, owner);
       for (int i = 0; i < frames; ++i) {
-        float sample = rendered[i] * 0.25f * trackGain;
+        float left = rendered[owner >= PROJECT_MAX_TRACKS ? i * 2 : i] * 0.25f * trackGain;
+        float right = rendered[owner >= PROJECT_MAX_TRACKS ? i * 2 + 1 : i] * 0.25f * trackGain;
         mixTrackFrame(state, trackIdx, output, state->reverbBuffer, state->delayBuffer,
-                      sample, sample, i, reverbSend, delaySend, pan);
+                      left, right, i, reverbSend, delaySend, pan);
       }
     }
   }
@@ -1543,20 +1847,24 @@ static void renderMonoVoiceTracks(ChipNomadState* state, Voice* const voices[][C
 
 template <typename Voice>
 static void renderStereoVoiceTracks(ChipNomadState* state, Voice* const voices[][CHORD_MAX_VOICES], float* output, int frames, bool includeReleaseSlots = false) {
-  for (int trackIdx = 0; trackIdx < state->audioProject.tracksCount; ++trackIdx) {
+  for (int owner = 0; owner < voiceOwnerLimit(state); ++owner) {
+    if (!voiceOwnerValid(state, owner)) continue;
+    const int trackIdx = voiceOwnerTrack(owner);
+    PlaybackTrackState* voiceTrack = voiceOwnerState(state, owner);
     if (!state->playbackState.trackEnabled[trackIdx]) continue;
-    for (int slot = 0; slot < (includeReleaseSlots ? CHORD_MAX_VOICES : state->playbackState.tracks[trackIdx].chordVoiceCount); ++slot) {
-      Voice* voice = voices[trackIdx][slot];
+    for (int slot = 0; slot < (includeReleaseSlots ? CHORD_MAX_VOICES : voiceTrack->chordVoiceCount); ++slot) {
+      Voice* voice = voices[owner][slot];
       if (!voice || !voice->active()) continue;
       float* rendered = state->mixBuffer;
       voice->render(rendered, frames);
-      captureVoiceMonitor(state, trackIdx, rendered, frames, 2, voice->envelopeLevel());
+      processLayerVoiceEQ(state, owner, slot, rendered, frames);
+      captureVoiceMonitor(state, owner, rendered, frames, 2, voice->envelopeLevel());
+      if (owner >= PROJECT_MAX_TRACKS)
+        captureVoiceMonitor(state, trackIdx, rendered, frames, 2, voice->envelopeLevel());
       float gain = state->audioProject.trackVolume[trackIdx] / 100.0f;
       float reverbSend = effectiveTrackSend(state, trackIdx, true);
       float delaySend = effectiveTrackSend(state, trackIdx, false);
-      int instrumentPan = effectivePan(state, trackIdx, true);
-      int trackPan = effectivePan(state, trackIdx, false);
-      TrackPanMix pan = makeTrackPanMix(state, instrumentPan, trackPan);
+      TrackPanMix pan = makeVoiceOwnerPanMix(state, owner);
       for (int i = 0; i < frames; ++i)
         mixTrackFrame(state, trackIdx, output, state->reverbBuffer, state->delayBuffer,
                       rendered[i * 2] * gain, rendered[i * 2 + 1] * gain,
@@ -1599,16 +1907,20 @@ static void processTrackInserts(ChipNomadState* state, float* output, int frames
       sidechainFor(state, state->insertValues[t][1][5])
     };
     state->insertChains[t]->process(samples, frames, state->insertValues[t], sidechain);
+    if (state->audioInputRoutedTrackMask & (1u << t))
+      memcpy(state->audioInputTrackCurrent + (size_t)t * state->mixBufferSize,
+             samples, (size_t)frames * 2 * sizeof(float));
     float reverb = effectiveTrackSend(state, t, true), delay = effectiveTrackSend(state, t, false);
     bool excludeFromMaster = state->masterSidechainExcludeMask & (1u << t);
+    bool routed = state->audioInputRoutedTrackMask & (1u << t);
     for (int i = 0; i < frames * 2; ++i) {
       float sample = samples[i], previous = output[i];
       state->audioMonitor->add(t, i, sample);
       if (audioRecorderWantsTrackSample(t))
         audioRecorderCaptureTrackSample(t, i, sample);
-      if (!excludeFromMaster) output[i] += sample;
-      if (reverb != 0.0f) state->reverbBuffer[i] += sample * reverb;
-      if (delay != 0.0f) state->delayBuffer[i] += sample * delay;
+      if (!excludeFromMaster && !routed) output[i] += sample;
+      if (!routed && reverb != 0.0f) state->reverbBuffer[i] += sample * reverb;
+      if (!routed && delay != 0.0f) state->delayBuffer[i] += sample * delay;
       if ((excludeFromMaster ? fabsf(sample) > 1.0f :
            fabsf(output[i]) > 1.0f && fabsf(output[i]) > fabsf(previous)))
         state->trackClipping[t] = AUDIO_OVERLOAD_COOLDOWN_FRAMES;
@@ -1616,12 +1928,11 @@ static void processTrackInserts(ChipNomadState* state, float* output, int frames
   }
 }
 
-static void processMasterMix(ChipNomadState* state, float* output, int frames) {
-  bool hasReverb = false, hasDelay = false;
-  for (int i = 0; i < state->audioProject.tracksCount; ++i) {
-    hasReverb |= effectiveTrackSend(state, i, true) > 0.0f || state->audioProject.delayReverbSend > 0;
-    hasDelay |= effectiveTrackSend(state, i, false) > 0.0f;
-  }
+static void processMasterMix(ChipNomadState* state, float* output, int frames,
+                             bool hasReverb, bool hasDelay) {
+  // An effect runs while any track sends to it, and keeps running on silence
+  // until its tail has died away, so per-note sends (RSN/DSN) ring out like a
+  // mixer send instead of stopping at the next note.
   state->masterEffects->process(hasReverb ? state->reverbBuffer : NULL,
                                 hasDelay ? state->delayBuffer : NULL, output, frames, &state->audioProject);
   if (state->masterInsertChain && state->masterInsertChain->active()) {
@@ -1633,17 +1944,25 @@ static void processMasterMix(ChipNomadState* state, float* output, int frames) {
     state->masterInsertChain->process(output, frames, values, sidechain);
   }
   for (int t = 0; t < state->audioProject.tracksCount; ++t)
-    if (state->masterSidechainExcludeMask & (1u << t)) {
+    if ((state->masterSidechainExcludeMask & (1u << t)) &&
+        !(state->audioInputRoutedTrackMask & (1u << t))) {
       const float* source = state->insertBuffer + (size_t)t * state->mixBufferSize;
       for (int i = 0; i < frames * 2; ++i) output[i] += source[i];
     }
+  const bool eq = instrumentEQAudible(state->audioProject.masterEQ);
+  if (eq) {
+    if (!state->masterEQActive) state->masterEQ.reset();
+    state->masterEQ.configure(state->audioProject.masterEQ);
+    state->masterEQ.process(output, frames);
+  }
+  state->masterEQActive = eq;
   for (int i = 0; i < frames * 2; ++i) {
     output[i] *= state->mixVolume;
     if (output[i] > 1.0f || output[i] < -1.0f) state->audioOverload = AUDIO_OVERLOAD_COOLDOWN_FRAMES;
   }
 }
 
-int chipnomadRender(ChipNomadState* state, float* buffer, int samples) {
+int chipnomadRender(ChipNomadState* state, float* buffer, int samples, const float* liveInput) {
   if (!state || !buffer || samples <= 0 || samples > INT_MAX / 2) return 0;
   // Real wall-clock reference for this callback: a row that lands N samples
   // into it is due N/sampleRate seconds after "now", not "now" itself - see
@@ -1666,6 +1985,9 @@ int chipnomadRender(ChipNomadState* state, float* buffer, int samples) {
       for (int t = 0; t < PROJECT_MAX_TRACKS; ++t)
         for (int v = 0; v < CHORD_MAX_VOICES; ++v)
           if (state->soundbankVoices[t][v]) state->soundbankVoices[t][v]->stopImmediately();
+      for (int t = 0; t < PROJECT_MAX_TRACKS; ++t)
+        for (int v = 0; v < CHORD_MAX_VOICES; ++v)
+          if (state->sampleVoices[t][v]) state->sampleVoices[t][v]->stopImmediately();
       auto& transition = state->stopTransition;
       if (!transition.pending && !transition.remaining &&
           (transition.last[0] != 0 || transition.last[1] != 0) &&
@@ -1683,9 +2005,15 @@ int chipnomadRender(ChipNomadState* state, float* buffer, int samples) {
       break;
     }
     int frames = (int)state->frameSampleCounter < samplesLeft ? (int)state->frameSampleCounter : samplesLeft;
-    if (hasAudioRateModulation(state)) { updateAudioRateModulations(state); frames = 1; }
+    const int modulationFrames = audioRateModulationFrames(state);
+    if (modulationFrames > 0) {
+      frames = std::min(frames, modulationFrames);
+      updateAudioRateModulations(state, frames);
+    }
     float* output = buffer + (samples - samplesLeft) * 2;
-    if (!prepareRenderChunk(state, output, frames)) return 0;
+    bool hasReverb, hasDelay;
+    if (!prepareRenderChunk(state, output, frames, &hasReverb, &hasDelay)) return 0;
+    updateAudioInputRoutedTracks(state);
     // Track-bounce capture bracket: the capture sites only run for tracks
     // with an active voice, so the chunk end fills the remainder with
     // silence - without this, rests between notes would be missing from a
@@ -1695,7 +2023,22 @@ int chipnomadRender(ChipNomadState* state, float* buffer, int samples) {
     renderMonoVoiceTracks(state, state->braidsVoices, output, frames);
     // Removed chord slots may still have a short de-click tail after KILL.
     renderStereoVoiceTracks(state, state->soundbankVoices, output, frames, true);
-    renderStereoVoiceTracks(state, state->sampleVoices, output, frames);
+    // Sample voices keep the same short de-click tail after KILL/retrigger.
+    renderStereoVoiceTracks(state, state->sampleVoices, output, frames, true);
+    for (int t = 0; t < voiceOwnerLimit(state); ++t) {
+      if (!voiceOwnerValid(state, t)) continue;
+      int instrumentIdx = voiceOwnerState(state, t)->note.instrument;
+      const Instrument* instrument = instrumentIdx < PROJECT_MAX_INSTRUMENTS
+        ? &state->audioProject.instruments[instrumentIdx] : nullptr;
+      int source = instrument && instrument->type == InstrumentType::AudioIn
+        ? (int)instrument->audioInputSource : 0;
+      const float* input = source > 0 && source <= PROJECT_MAX_TRACKS
+        ? state->audioInputTrackPrevious + (size_t)(source - 1) * state->mixBufferSize
+        : (liveInput ? liveInput + (samples - samplesLeft) * 2 : nullptr);
+      for (auto* voice : state->audioInputVoices[t])
+        if (voice) voice->setInput(input, source > 0 ? (size_t)state->audioInputTrackPreviousFrames : (size_t)frames);
+    }
+    renderStereoVoiceTracks(state, state->audioInputVoices, output, frames, true);
     renderStereoVoiceTracks(state, state->scwfVoices, output, frames);
     renderMonoVoiceTracks(state, state->plaitsVoices, output, frames);
     renderMonoVoiceTracks(state, state->plaitsAltVoices, output, frames);
@@ -1705,31 +2048,35 @@ int chipnomadRender(ChipNomadState* state, float* buffer, int samples) {
     renderMonoVoiceTracks(state, state->mmeVoices, output, frames);
     renderMonoVoiceTracks(state, state->sinteredVoices, output, frames);
     renderMonoVoiceTracks(state, state->opllVoices, output, frames);
-    for(int t=0;t<state->audioProject.tracksCount;++t) {
+    for(int t=0;t<voiceOwnerLimit(state);++t) {
+      if (!voiceOwnerValid(state, t)) continue;
+      const int physicalTrack = voiceOwnerTrack(t);
       auto* part=state->dx7Parts[t];
-      int instrument=state->playbackState.tracks[t].note.instrument;
+      int instrument=voiceOwnerState(state,t)->note.instrument;
       bool dx7Selected=instrument!=EMPTY_VALUE_8&&state->audioProject.instruments[instrument].type==InstrumentType::DX7;
       if (!part || (!part->active() && !dx7Selected)) continue;
       float* rendered = state->mixBuffer;
       part->render(rendered,frames);
-      if(!state->playbackState.trackEnabled[t])continue;
-      captureVoiceMonitor(state,t,rendered,frames,1,part->envelopeLevel());
-      float gain=state->audioProject.trackVolume[t]/100.f*.25f;
-      float reverb=effectiveTrackSend(state,t,true),delay=effectiveTrackSend(state,t,false);
-      int instrumentPan = effectivePan(state, t, true);
-      int trackPan = effectivePan(state, t, false);
-      TrackPanMix pan = makeTrackPanMix(state, instrumentPan, trackPan);
+      if(!state->playbackState.trackEnabled[physicalTrack])continue;
+      for (int i = frames - 1; i >= 0; --i) rendered[i * 2] = rendered[i * 2 + 1] = rendered[i];
+      processLayerVoiceEQ(state, t, 0, rendered, frames);
+      captureVoiceMonitor(state,t,rendered,frames,2,part->envelopeLevel());
+      if(t>=PROJECT_MAX_TRACKS)captureVoiceMonitor(state,physicalTrack,rendered,frames,2,part->envelopeLevel());
+      float gain=state->audioProject.trackVolume[physicalTrack]/100.f*.25f;
+      float reverb=effectiveTrackSend(state,physicalTrack,true),delay=effectiveTrackSend(state,physicalTrack,false);
+      TrackPanMix pan = makeVoiceOwnerPanMix(state, t);
       for(int i=0;i<frames;++i)
-        mixTrackFrame(state,t,output,state->reverbBuffer,state->delayBuffer,rendered[i]*gain,rendered[i]*gain,i,reverb,delay,pan);
+        mixTrackFrame(state,physicalTrack,output,state->reverbBuffer,state->delayBuffer,rendered[i*2]*gain,rendered[i*2+1]*gain,i,reverb,delay,pan);
     }
 
     renderStereoVoiceTracks(state,state->fourOpVoices,output,frames);
     renderStereoVoiceTracks(state,state->oplVoices,output,frames);
     renderMonoVoiceTracks(state,state->simpleChipVoices,output,frames);
-    SIDVoice* sidPool[PROJECT_MAX_TRACKS*CHORD_MAX_VOICES];int sidCount=0;
+    SIDVoice* sidPool[VOICE_OWNER_COUNT*CHORD_MAX_VOICES];int sidCount=0;
     // Order roots first across tracks; deterministic stealing retains new roots.
     if (state->sidVoices[0][0]) {
-      for(int slot=0;slot<CHORD_MAX_VOICES;++slot)for(int t=0;t<PROJECT_MAX_TRACKS;++t)sidPool[sidCount++]=state->sidVoices[t][slot];
+      for(int slot=0;slot<CHORD_MAX_VOICES;++slot)for(int t=0;t<VOICE_OWNER_COUNT;++t)
+        if(state->sidVoices[t][slot])sidPool[sidCount++]=state->sidVoices[t][slot];
       limitSIDVoices(sidPool,sidCount,4);
     }
     renderMonoVoiceTracks(state,state->sidVoices,output,frames);
@@ -1756,12 +2103,19 @@ int chipnomadRender(ChipNomadState* state, float* buffer, int samples) {
                       reverbSend, delaySend, pan);
       }
     }
+    processTrackEQ(state, frames);
     captureSidechains(state, frames);
     processTrackInserts(state, output, frames);
-    processMasterMix(state, output, frames);
+    processMasterMix(state, output, frames, hasReverb, hasDelay);
     state->stopTransition.process(output, frames);
     state->audioMonitor->finishChunk(output, frames, state->sampleRate);
     audioRecorderEndTrackChunk(frames);
+    if (state->audioInputRoutedTrackMask) {
+      float* previous = state->audioInputTrackPrevious;
+      state->audioInputTrackPrevious = state->audioInputTrackCurrent;
+      state->audioInputTrackCurrent = previous;
+      state->audioInputTrackPreviousFrames = frames;
+    }
     samplesLeft -= frames;
     state->frameSampleCounter -= (float)frames;
   }
@@ -1780,10 +2134,10 @@ static float envelopeTime(uint8_t value) {
 }
 
 static void applyVoiceEvents(ChipNomadState* state, uint64_t dueMicros) {
-  PlaybackState* playback = &state->playbackState;
   Project* project = &state->audioProject;
-  for (int trackIdx = 0; trackIdx < project->tracksCount; ++trackIdx) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); ++trackIdx) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
 
     // MC1-MC4 row FX (see playback_fx_midi.cpp): independent of note
     // trigger/release, so this runs even on a row that only carries a CC
@@ -1804,7 +2158,14 @@ static void applyVoiceEvents(ChipNomadState* state, uint64_t dueMicros) {
     }
 
     if (!track->note.noteTriggered && !track->note.noteReleased && !track->note.noteKilled) continue;
-    if (track->note.instrument == EMPTY_VALUE_8) continue;
+    if (track->note.instrument == EMPTY_VALUE_8) {
+      // A Layer reference can disappear or become another Layer while a MIDI
+      // note is held. The owner identity is enough to release any such note.
+      if (track->note.noteKilled)
+        for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot)
+          midiRouterEmitNoteOff(state->midiRouter, trackIdx, slot, dueMicros);
+      continue;
+    }
     auto applyEvent = [&](auto* voices) {
       for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) {
         if (track->note.noteKilled || (track->note.noteTriggered && slot >= track->chordVoiceCount))
@@ -1817,11 +2178,15 @@ static void applyVoiceEvents(ChipNomadState* state, uint64_t dueMicros) {
       case InstrumentType::SoundFont:
         if (track->note.noteTriggered)
           for (int incoming = 0; incoming < track->chordVoiceCount; ++incoming)
-            for (int t = 0; t < project->tracksCount; ++t)
+            for (int t = 0; t < voiceOwnerLimit(state); ++t) if (voiceOwnerValid(state, t))
               for (int v = 0; v < CHORD_MAX_VOICES; ++v)
-                state->soundbankVoices[t][v]->chokeFrom(
-                    *state->soundbankVoices[trackIdx][incoming]);
+                if (state->soundbankVoices[t][v])
+                  state->soundbankVoices[t][v]->chokeFrom(
+                      *state->soundbankVoices[trackIdx][incoming]);
         applyEvent(state->soundbankVoices[trackIdx]);
+        break;
+      case InstrumentType::AudioIn:
+        applyEvent(state->audioInputVoices[trackIdx]);
         break;
       case InstrumentType::Sample:
         applyEvent(state->sampleVoices[trackIdx]);
@@ -1910,11 +2275,13 @@ static void applyVoiceEvents(ChipNomadState* state, uint64_t dueMicros) {
           // *active-gated sends this replaced.
           if (endSlot) midiRouterEmitNoteOff(state->midiRouter, trackIdx, slot, dueMicros);
           if (track->note.noteTriggered && slot < track->chordVoiceCount) {
-            int midiNote = 12 + track->chordPitchFinal[slot];
+            int midiNote = 12 + track->chordPitchFinal[slot] +
+              (track->note.fineOffset >= 0 ? track->note.fineOffset + 50 : track->note.fineOffset - 50) / 100;
             if (midiNote < 0) midiNote = 0;
             if (midiNote > 127) midiNote = 127;
             int volume = clampInt(track->note.volume + track->note.volumeOffset, 0, PHRASE_VOLUME_MAX);
-            int velocity = volume;
+            int velocity = volume * project->instruments[track->note.instrument].volume / 255;
+            velocity = velocity * (track->note.layerGainActive ? track->note.volume1 : 255) / 255;
             midiRouterEmitNoteOn(state->midiRouter, trackIdx, slot, channel, (uint8_t)midiNote, (uint8_t)velocity, dueMicros);
           }
         }
@@ -1924,7 +2291,7 @@ static void applyVoiceEvents(ChipNomadState* state, uint64_t dueMicros) {
     }
     track->note.noteTriggered = track->note.noteReleased = track->note.noteKilled = 0;
   }
-  if (state->dx7Parts[0]) limitDX7Voices(state->dx7Parts, project->tracksCount);
+  if (state->dx7Parts[0]) limitDX7Voices(state->dx7Parts, voiceOwnerLimit(state));
 }
 
 // InstrumentType::Midi keeps no voice object of its own (see
@@ -1947,7 +2314,7 @@ void chipnomadCollectSoundbanks(ChipNomadState* state) {
       for (const auto& i : p->instruments)
         if (i.type == InstrumentType::SoundFont && i.chip.soundfont.prepared == h) return true;
     if (state->audioCommands->hasSoundbank(h)) return true;
-    for (int t = 0; t < PROJECT_MAX_TRACKS; ++t)
+    for (int t = 0; t < VOICE_OWNER_COUNT; ++t)
       for (int v = 0; v < CHORD_MAX_VOICES; ++v)
         if (state->soundbankVoices[t][v] && state->soundbankVoices[t][v]->active() && state->soundbankVoices[t][v]->handle() == h)
           return true;
@@ -1958,9 +2325,11 @@ static void updateSoundbankVoices(ChipNomadState* state) {
   if (!state->soundbankVoices[0][0]) return;
   auto* project = &state->audioProject;
   auto* playback = &state->playbackState;
-  for (int t = 0; t < project->tracksCount; ++t) {
-    auto* track = &playback->tracks[t];
+  for (int t = 0; t < voiceOwnerLimit(state); ++t) {
+    if (!voiceOwnerValid(state, t)) continue;
+    auto* track = voiceOwnerState(state, t);
     auto voices = state->soundbankVoices[t];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 ||
         project->instruments[track->note.instrument].type != InstrumentType::SoundFont) {
       for (int v = 0; v < CHORD_MAX_VOICES; ++v) voices[v]->kill();
@@ -1970,6 +2339,7 @@ static void updateSoundbankVoices(ChipNomadState* state) {
     const auto controls = soundbankFXControls(instrument->chip.soundfont.controls, track->note.fx);
     float gain = (track->note.fx[fxFVL].isOn ? track->note.fx[fxFVL].fxValue : instrument->volume)
       * playbackVolumeGain(playback, track) / 255.f;
+    if (track->note.layerGainActive) gain *= track->note.volume1 / 255.f;
     int pitch = 0;
     for (int m = 0; m < 4; ++m) {
       auto& mod = track->note.modulation[m];
@@ -1994,13 +2364,70 @@ static void updateSoundbankVoices(ChipNomadState* state) {
   }
 }
 
+// Records what a track plays for the controls its instrument page shows
+// as bars: positions along each bar (00-FF), sources in page order, then
+// the filter's cutoff and resonance (-1 for none).
+static void recordLiveControls(PlaybackTrackState* track, std::initializer_list<int> sources,
+                               int cutoff = -1, int resonance = -1) {
+  track->liveInstrument = track->note.instrument;
+  int control = liveSource1;
+  for (int value : sources)
+    if (control <= liveSource10) track->liveControls[control++] = (uint8_t)clampInt(value, 0, 255);
+  if (cutoff >= 0) track->liveControls[liveCutoff] = (uint8_t)clampInt(cutoff, 0, 255);
+  if (resonance >= 0) track->liveControls[liveResonance] = (uint8_t)clampInt(resonance, 0, 255);
+}
+
+static void updateAudioInputVoices(ChipNomadState* state) {
+  if (!state->audioInputVoices[0][0]) return;
+  for (int t = 0; t < voiceOwnerLimit(state); ++t) {
+    if (!voiceOwnerValid(state, t)) continue;
+    auto* track = voiceOwnerState(state, t);
+    auto** voices = state->audioInputVoices[t];
+    if (!voices[0]) continue;
+    if (track->note.instrument == EMPTY_VALUE_8 ||
+        state->audioProject.instruments[track->note.instrument].type != InstrumentType::AudioIn) {
+      for (int v = 0; v < CHORD_MAX_VOICES; ++v) voices[v]->kill();
+      continue;
+    }
+    auto* instrument = &state->audioProject.instruments[track->note.instrument];
+    auto p = instrument->chip.audioIn;
+    float gain = phraseGain(&state->playbackState, track, instrument);
+    int cutoff = track->note.fx[fxSCF].isOn ? instrumentFXCutoff(track->note.fx[fxSCF].fxValue) : p.filterCutoffHz;
+    int resonance = track->note.fx[fxSRS].isOn ? track->note.fx[fxSRS].fxValue : p.filterResonance;
+    for (auto& mod : track->note.modulation) {
+      if (!mod.modulation) continue;
+      if (mod.modulation->destination == 1) {
+        float volume = playbackModScaleToRange(mod.outValue, 255) / 255.0f;
+        gain = modulationIsAdditive(mod.modulation->type) ? gain + volume : volume;
+      }
+      else if (mod.modulation->destination == 2) cutoff = playbackModulateCutoff(cutoff, &mod);
+      else if (mod.modulation->destination == 3) resonance += playbackModScaleToRange(mod.outValue, 255);
+    }
+    int attack = track->note.fx[fxEAT].isOn ? track->note.fx[fxEAT].fxValue : p.attack;
+    int decay = track->note.fx[fxEDC].isOn ? track->note.fx[fxEDC].fxValue : p.decay;
+    int sustain = track->note.fx[fxESU].isOn ? track->note.fx[fxESU].fxValue : p.sustain;
+    int release = track->note.fx[fxERL].isOn ? track->note.fx[fxERL].fxValue : p.release;
+    int shape = track->note.fx[fxESH].isOn ? track->note.fx[fxESH].fxValue : p.envelopeShape;
+    int unusedDecay = 0, unusedColor = 0;
+    applyVoicePostModulations(track, InstrumentType::AudioIn, &attack, &decay, &sustain,
+      &release, &shape, &unusedDecay, &unusedColor);
+    p.attack = attack; p.decay = decay; p.sustain = sustain; p.release = release; p.envelopeShape = shape;
+    p.filterCutoffHz = clampInt(cutoff, FILTER_CUTOFF_MIN_HZ, FILTER_CUTOFF_MAX_HZ);
+    p.filterResonance = clampInt(resonance, 0, 255);
+    for (int v = 0; v < track->chordVoiceCount; ++v)
+      voices[v]->configure(p, gain / track->chordVoiceCount);
+  }
+}
+
 static void updateSampleVoices(ChipNomadState* state) {
   if (!state->sampleVoices[0][0]) return;
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
-  for (int trackIdx = 0; trackIdx < project->tracksCount; trackIdx++) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); trackIdx++) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     SampleVoice** voices = state->sampleVoices[trackIdx];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 ||
         project->instruments[track->note.instrument].type != InstrumentType::Sample) {
       for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) voices[slot]->kill();
@@ -2055,12 +2482,31 @@ static void updateSampleVoices(ChipNomadState* state) {
     if (track->note.fx[fxSCF].isOn) cutoff = instrumentFXCutoff(track->note.fx[fxSCF].fxValue);
     if (track->note.fx[fxSRS].isOn) resonance = track->note.fx[fxSRS].fxValue;
     if (track->note.fx[fxSSP].isOn) speedPercent = track->note.fx[fxSSP].fxValue * 500 / 255;
-    // SPL playback modes: 00 forward, 01 reverse, 02 loop, 03 ping-pong.
+    // SPL playback modes: 00 forward, 01 reverse, 02 loop, 03 ping-pong,
+    // 04 loop with X-fade, 05 ping-pong with X-fade. Values 02-05 WRITE
+    // THROUGH to the instrument's loop mode: the instrument view parameter
+    // is the central source of truth for the looping behaviour, so the lane
+    // FX changes it while the tracker proceeds with the sequence (the view
+    // follows along). 00/01 keep the legacy local override - the sample
+    // settings preview relies on forcing SPL 00 for one-shot playback and
+    // must not clobber the instrument's loop mode.
     uint8_t forceReverse = 0;
+    uint8_t xfade = 0;
     if (track->note.fx[fxSLP].isOn) {
       uint8_t playbackMode = track->note.fx[fxSLP].fxValue;
-      forceReverse = playbackMode == 1 ? 1 : 0;
-      loopMode = playbackMode == 3 ? 2 : (playbackMode == 2 ? 1 : 0);
+      if (playbackMode >= 2) {
+        // 02-05: write the mapped mode into the instrument. The X-fade flag
+        // comes from the SPL value itself, not the mod-routed loopMode:
+        // destination 6 only shifts the wrap mode, it never turns the
+        // crossfade on.
+        // 02->1 Loop, 03->3 Ping, 04->2 Loop X, 05->4 Ping X
+        uint8_t mapped = playbackMode == 3 ? 3 : playbackMode == 4 ? 2 : playbackMode - 1;
+        if (sample->loopMode != mapped) sample->loopMode = mapped;
+        loopMode = mapped;
+      } else {
+        forceReverse = playbackMode == 1 ? 1 : 0;
+        loopMode = 0;
+      }
     }
     // SLI plays the numbered slice regardless of the note pitch (sliced
     // instruments only; 00 keeps the normal note mapping).
@@ -2097,7 +2543,7 @@ static void updateSampleVoices(ChipNomadState* state) {
           speedPercent += playbackModScaleToRange(mod->outValue, 500);
           break;
         case 6:
-          loopMode += playbackModScaleToRange(mod->outValue, 2);
+          loopMode += playbackModScaleToRange(mod->outValue, 4);
           break;
         case 7:
           cutoff = playbackModulateCutoff(cutoff, mod);
@@ -2108,16 +2554,24 @@ static void updateSampleVoices(ChipNomadState* state) {
       }
     }
     speedPercent = clampInt(speedPercent, 0, 500);
-    loopMode = clampInt(loopMode, 0, 2);
+    loopMode = clampInt(loopMode, 0, 4);
     start = clampInt(start, 0, 255);
     end = clampInt(end, 0, 255);
     cutoff = clampInt(cutoff, FILTER_CUTOFF_MIN_HZ, FILTER_CUTOFF_MAX_HZ);
     resonance = clampInt(resonance, 0, 255);
+    recordLiveControls(track, {controlFromRange(speedPercent, 500)}, filterControlFromCutoff((float)cutoff), resonance);
     if (track->note.fx[fxEAT].isOn) attack = track->note.fx[fxEAT].fxValue;
     if (track->note.fx[fxEDC].isOn) decay = track->note.fx[fxEDC].fxValue;
     if (track->note.fx[fxESU].isOn) sustain = track->note.fx[fxESU].fxValue;
     if (track->note.fx[fxERL].isOn) release = track->note.fx[fxERL].fxValue;
     if (track->note.fx[fxESH].isOn) shape = track->note.fx[fxESH].fxValue;
+    // LST shifts the loop start marker relative to its current position;
+    // the accumulated signed offset persists until the next note trigger.
+    // Without an active loop the marker is ignored by the voice anyway.
+    uint8_t effectiveLoopStart = sample->loopStart;
+    if (track->note.fx[fxLST].isOn) {
+      effectiveLoopStart = (uint8_t)clampInt((int)sample->loopStart + track->note.fx[fxLST].acc, 0, 255);
+    }
     applyVoicePostModulations(track, InstrumentType::Sample, &attack, &decay, &sustain, &release,
                               &shape, &triggerDecay, &triggerColor);
     for (int slot = 0; slot < track->chordVoiceCount; ++slot) {
@@ -2142,7 +2596,7 @@ static void updateSampleVoices(ChipNomadState* state) {
       voices[slot]->configure(sample, (float)voicePitchCents, gain / track->chordVoiceCount, (float)speedPercent, start, end, (uint8_t)loopMode,
                               (uint16_t)cutoff, (uint8_t)resonance, attack, decay, sustain, release, shape,
                               sliceCount, voiceSliceIndex, sample->stretchMode, project->tickRate,
-                              sample->speedAlgorithm, forceReverse);
+                              sample->speedAlgorithm, forceReverse, effectiveLoopStart, xfade);
     }
   }
 }
@@ -2151,9 +2605,11 @@ static void updateSCWFVoices(ChipNomadState* state) {
   if (!state->scwfVoices[0][0]) return;
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
-  for (int trackIdx = 0; trackIdx < project->tracksCount; ++trackIdx) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); ++trackIdx) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     SCWFVoice** voices = state->scwfVoices[trackIdx];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 ||
         (project->instruments[track->note.instrument].type != InstrumentType::SCWF &&
          project->instruments[track->note.instrument].type != InstrumentType::BYOWTBL)) {
@@ -2212,6 +2668,11 @@ static void updateSCWFVoices(ChipNomadState* state) {
     mix = clampInt(mix, 0, 255);
     cutoff = clampInt(cutoff, FILTER_CUTOFF_MIN_HZ, FILTER_CUTOFF_MAX_HZ);
     resonance = clampInt(resonance, 0, 255);
+    if (instrument->type == InstrumentType::BYOWTBL)
+      recordLiveControls(track, {frameIndex[0], frameIndex[1], detune * 255 / SCWF_DETUNE_MAX, mix},
+                         filterControlFromCutoff((float)cutoff), resonance);
+    else
+      recordLiveControls(track, {detune * 255 / SCWF_DETUNE_MAX, mix}, filterControlFromCutoff((float)cutoff), resonance);
     if (track->note.fx[fxEAT].isOn) attack = track->note.fx[fxEAT].fxValue;
     if (track->note.fx[fxEDC].isOn) decay = track->note.fx[fxEDC].fxValue;
     if (track->note.fx[fxESU].isOn) sustain = track->note.fx[fxESU].fxValue;
@@ -2237,9 +2698,11 @@ static void updateAChChidVoices(ChipNomadState* state) {
   if (!state->achchidVoices[0][0]) return;
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
-  for (int trackIdx = 0; trackIdx < project->tracksCount; ++trackIdx) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); ++trackIdx) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     AChChidVoice** voices = state->achchidVoices[trackIdx];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 ||
         project->instruments[track->note.instrument].type != InstrumentType::AChChid) {
       for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) voices[slot]->kill();
@@ -2249,6 +2712,7 @@ static void updateAChChidVoices(ChipNomadState* state) {
     int cutoff = a->cutoff, resonance = a->resonance, envMod = a->envMod;
     int decay = a->decay, accent = a->accent;
     int timbre = a->timbre, color = a->color;
+    int fine = a->fineTune + track->note.fineOffset;
     float gain = phraseGain(playback, track, &project->instruments[track->note.instrument]);
     if (track->note.fx[fxACF].isOn) cutoff = instrumentFXCutoff(track->note.fx[fxACF].fxValue);
     if (track->note.fx[fxARS].isOn) resonance = track->note.fx[fxARS].fxValue * 100 / 255;
@@ -2264,6 +2728,7 @@ static void updateAChChidVoices(ChipNomadState* state) {
       if (!mod->modulation) continue;
       switch (mod->modulation->destination) {
         case 1: { int value = playbackModScaleToRange(mod->outValue, 255); gain = modulationIsAdditive(mod->modulation->type) ? gain + value / 255.0f : value / 255.0f; break; }
+        case 2: fine += playbackModScaleToRange(mod->outValue, 1200); break;
         case 3: cutoff = playbackModulateCutoff(cutoff, mod); break;
         case 4: resonance += playbackModScaleToRange(mod->outValue, 100); break;
         case 5: envMod += playbackModScaleToRange(mod->outValue, 100); break;
@@ -2273,8 +2738,15 @@ static void updateAChChidVoices(ChipNomadState* state) {
         case 9: if (a->wave == AChChidWave::braids) color += playbackModScaleToRange(mod->outValue, 32767); break;
       }
     }
+    recordLiveControls(track, {controlFromRange(clampInt(timbre, 0, 32767), 32767), controlFromRange(clampInt(color, 0, 32767), 32767),
+                               a->saturation, controlFromRange(clampInt(envMod, 0, 100), 100),
+                               controlFromLogRange(clampInt(decay, 200, 2000), 200, 2000), controlFromRange(clampInt(accent, 0, 100), 100)},
+                       controlFromLogRange(clampInt(cutoff, 200, FILTER_CUTOFF_MAX_HZ), 200, FILTER_CUTOFF_MAX_HZ),
+                       controlFromRange(clampInt(resonance, 0, 100), 100));
     for (int slot = 0; slot < track->chordVoiceCount; ++slot)
-      voices[slot]->configure((uint8_t)a->wave, a->fineTune, a->model, (uint16_t)clampInt(timbre, 0, 32767), (uint16_t)clampInt(color, 0, 32767), a->saturation,
+      voices[slot]->configure((uint8_t)a->wave,
+        (int16_t)clampInt(fine, -32768, 32767),
+        a->model, (uint16_t)clampInt(timbre, 0, 32767), (uint16_t)clampInt(color, 0, 32767), a->saturation, a->sidShape, a->sidPulseWidth,
         (uint16_t)clampInt(cutoff, 200, FILTER_CUTOFF_MAX_HZ), (uint8_t)clampInt(resonance, 0, 100),
         (uint8_t)clampInt(envMod, 0, 100), (uint16_t)clampInt(decay, 200, 2000),
         (uint8_t)clampInt(accent, 0, 100), (gain < 0.0f ? 0.0f : gain) / track->chordVoiceCount);
@@ -2285,9 +2757,11 @@ static void updateDrumSynthVoices(ChipNomadState* state) {
   if (!state->drumSynthVoices[0][0]) return;
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
-  for (int trackIdx = 0; trackIdx < project->tracksCount; ++trackIdx) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); ++trackIdx) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     DrumSynthVoice** voices = state->drumSynthVoices[trackIdx];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 ||
         project->instruments[track->note.instrument].type != InstrumentType::DrumSynth) {
       for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) voices[slot]->kill();
@@ -2323,6 +2797,9 @@ static void updateDrumSynthVoices(ChipNomadState* state) {
     configured.decay = (uint8_t)clampInt(decay, 0, 255); configured.tone = (uint8_t)clampInt(tone, 0, 255);
     configured.sweep = (uint8_t)clampInt(sweep, 0, 255); configured.noise = (uint8_t)clampInt(noise, 0, 255);
     configured.fm = (uint8_t)clampInt(fm, 0, 255); configured.drive = (uint8_t)clampInt(drive, 0, 255);
+    recordLiveControls(track, {configured.decay, configured.tone, configured.sweep, configured.noise, configured.fm, configured.drive},
+                       filterControlFromCutoff((float)clampInt(cutoff, FILTER_CUTOFF_MIN_HZ, FILTER_CUTOFF_MAX_HZ)),
+                       clampInt(resonance, 0, 255));
     for (int slot = 0; slot < track->chordVoiceCount; ++slot) {
       uint8_t note = track->chordPitchFinal[slot];
       int cents = note == EMPTY_VALUE_8 ? 6000 :
@@ -2337,9 +2814,11 @@ static void updateMMEVoices(ChipNomadState* state) {
   if (!state->mmeVoices[0][0]) return;
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
-  for (int trackIdx = 0; trackIdx < project->tracksCount; ++trackIdx) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); ++trackIdx) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     MMEVoice** voices = state->mmeVoices[trackIdx];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 ||
         project->instruments[track->note.instrument].type != InstrumentType::MME) { for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) voices[slot]->kill(); continue; }
     InstrumentMME* m = &project->instruments[track->note.instrument].chip.mme;
@@ -2372,6 +2851,9 @@ static void updateMMEVoices(ChipNomadState* state) {
     configured.waves = (uint8_t)clampInt(waves, 0, 255); configured.interval = (uint8_t)clampInt(interval, 0, 255);
     configured.amount = (uint8_t)clampInt(amount, 0, 255); configured.flow = (uint8_t)clampInt(flow, 0, 255);
     configured.feedback = (uint8_t)clampInt(feedback, 0, 255); configured.shaper = (uint8_t)clampInt(shaper, 0, 255);
+    recordLiveControls(track, {configured.waves, configured.interval, configured.amount, configured.flow, configured.feedback, configured.shaper},
+                       filterControlFromCutoff((float)clampInt(cutoff, FILTER_CUTOFF_MIN_HZ, FILTER_CUTOFF_MAX_HZ)),
+                       clampInt(resonance, 0, 255));
     int attack = configured.attack, decay = configured.decay, sustain = configured.sustain, release = configured.release;
     int shape = configured.envelopeShape, triggerDecay = 0, triggerColor = 0;
     if (track->note.fx[fxEAT].isOn) attack = track->note.fx[fxEAT].fxValue;
@@ -2397,9 +2879,11 @@ static void updateMonkVoices(ChipNomadState* state) {
   if (!state->monkVoices[0][0]) return;
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
-  for (int trackIdx = 0; trackIdx < project->tracksCount; ++trackIdx) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); ++trackIdx) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     MonkSynthVoice** voices = state->monkVoices[trackIdx];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 ||
         project->instruments[track->note.instrument].type != InstrumentType::Monk) { for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) voices[slot]->kill(); continue; }
     InstrumentMonk* m = &project->instruments[track->note.instrument].chip.monk;
@@ -2434,6 +2918,10 @@ static void updateMonkVoices(ChipNomadState* state) {
     configured.vowel = (uint8_t)clampInt(vowel, 0, 255); configured.character = (uint8_t)clampInt(character, 0, 255);
     configured.breath = (uint8_t)clampInt(breath, 0, 255); configured.glide = (uint8_t)clampInt(glide, 0, 255);
     configured.vibrato = (uint8_t)clampInt(vibrato, 0, 255); configured.rate = (uint8_t)clampInt(rate, 0, 255);
+    recordLiveControls(track, {configured.character, configured.breath, configured.glide, configured.vibrato, configured.rate,
+                               (configured.unison - monkControls[monkUnison].minimum) * 255 /
+                                 (monkControls[monkUnison].maximum - monkControls[monkUnison].minimum),
+                               configured.detune, configured.voiceSpread});
     int attack = configured.attack, decay = configured.decay, sustain = configured.sustain, release = configured.release;
     if (track->note.fx[fxEAT].isOn) attack = track->note.fx[fxEAT].fxValue;
     if (track->note.fx[fxEDC].isOn) decay = track->note.fx[fxEDC].fxValue;
@@ -2454,9 +2942,11 @@ static void updateSinteredVoices(ChipNomadState* state) {
   if (!state->sinteredVoices[0][0]) return;
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
-  for (int trackIdx = 0; trackIdx < project->tracksCount; ++trackIdx) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); ++trackIdx) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     SinteredVoice** voices = state->sinteredVoices[trackIdx];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 ||
         project->instruments[track->note.instrument].type != InstrumentType::Sintered) { for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) voices[slot]->kill(); continue; }
     InstrumentSintered* s = &project->instruments[track->note.instrument].chip.sintered;
@@ -2488,6 +2978,9 @@ static void updateSinteredVoices(ChipNomadState* state) {
     configured.decay = (uint8_t)clampInt(decay, 0, 255); configured.mod = (uint8_t)clampInt(mod, 0, 255);
     configured.a = (uint8_t)clampInt(a, 0, 255); configured.b = (uint8_t)clampInt(b, 0, 255);
     configured.motion = (uint8_t)clampInt(motion, 0, 255); configured.c = (uint8_t)clampInt(c, 0, 255);
+    recordLiveControls(track, {configured.decay, configured.mod, configured.a, configured.b, configured.motion, configured.c},
+                       filterControlFromCutoff((float)clampInt(cutoff, FILTER_CUTOFF_MIN_HZ, FILTER_CUTOFF_MAX_HZ)),
+                       clampInt(resonance, 0, 255));
     for (int slot = 0; slot < track->chordVoiceCount; ++slot) {
       uint8_t note = track->chordPitchFinal[slot];
       int cents = note == EMPTY_VALUE_8 ? 6000 :
@@ -2503,9 +2996,11 @@ static void updateBraidsVoices(ChipNomadState* state) {
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
 
-  for (int trackIdx = 0; trackIdx < project->tracksCount; trackIdx++) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); trackIdx++) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     BraidsVoice** voices = state->braidsVoices[trackIdx];
+    if (!voices[0]) continue;
 
     if (track->note.instrument == EMPTY_VALUE_8 ||
         project->instruments[track->note.instrument].type != InstrumentType::Braids) {
@@ -2556,6 +3051,8 @@ static void updateBraidsVoices(ChipNomadState* state) {
     color = clampInt(color, 0, 32767);
     cutoff = clampInt(cutoff, FILTER_CUTOFF_MIN_HZ, FILTER_CUTOFF_MAX_HZ);
     resonance = clampInt(resonance, 0, 255);
+    recordLiveControls(track, {controlFromRange(timbre, 32767), controlFromRange(color, 32767)},
+                       filterControlFromCutoff((float)cutoff), resonance);
     if (track->note.fx[fxEAT].isOn) attack = track->note.fx[fxEAT].fxValue;
     if (track->note.fx[fxEDC].isOn) decay = track->note.fx[fxEDC].fxValue;
     if (track->note.fx[fxESU].isOn) sustain = track->note.fx[fxESU].fxValue;
@@ -2575,7 +3072,7 @@ static void updateBraidsVoices(ChipNomadState* state) {
         static_cast<BraidsFilterMode>(instrument->filterMode > 2 ? 0 : instrument->filterMode),
         instrument->filterSlope24dB != 0,
         cutoff,
-        resonance / 255.0f);
+        resonance / 255.0f, instrument->filterColor);
       voice->setEnvelope(true,
         envelopeTime(attack), envelopeTime(decay), sustain / 255.0f, envelopeTime(release), shape);
       uint8_t note = track->chordPitchFinal[slot];
@@ -2589,13 +3086,23 @@ static void updateBraidsVoices(ChipNomadState* state) {
   }
 }
 
+// Records what a Plaits track plays, as the 00-FF values its page shows.
+static void recordPlaitsControls(PlaybackTrackState* track, int harmonics, int timbre, int morph,
+                                 int auxMix, int cutoff, int resonance) {
+  recordLiveControls(track, {controlFromRange(harmonics, 32767), controlFromRange(timbre, 32767),
+                             controlFromRange(morph, 32767), auxMix},
+                     filterControlFromCutoff((float)cutoff), resonance);
+}
+
 static void updatePlaitsVoices(ChipNomadState* state) {
   if (!state->plaitsVoices[0][0]) return;
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
-  for (int trackIdx = 0; trackIdx < project->tracksCount; ++trackIdx) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); ++trackIdx) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     PlaitsVoice** voices = state->plaitsVoices[trackIdx];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 ||
         project->instruments[track->note.instrument].type != InstrumentType::Plaits) {
       for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) voices[slot]->kill();
@@ -2647,6 +3154,7 @@ static void updatePlaitsVoices(ChipNomadState* state) {
     auxMix = clampInt(auxMix, 0, 255);
     cutoff = clampInt(cutoff, FILTER_CUTOFF_MIN_HZ, FILTER_CUTOFF_MAX_HZ);
     resonance = clampInt(resonance, 0, 255);
+    recordPlaitsControls(track, harmonics, timbre, morph, auxMix, cutoff, resonance);
     if (track->note.fx[fxEAT].isOn) attack = track->note.fx[fxEAT].fxValue;
     if (track->note.fx[fxEDC].isOn) decay = track->note.fx[fxEDC].fxValue;
     if (track->note.fx[fxESU].isOn) sustain = track->note.fx[fxESU].fxValue;
@@ -2668,7 +3176,7 @@ static void updatePlaitsVoices(ChipNomadState* state) {
                        (uint16_t)morph, (uint8_t)auxMix, p->envelopeMode,
                        triggerDecay, triggerColor, cents / 100.0f, gain / track->chordVoiceCount);
       voice->setFilter(p->filterEnabled != 0, p->filterCharacter, p->filterMode, p->filterSlope24dB != 0,
-                       cutoff, resonance / 255.0f);
+                       cutoff, resonance / 255.0f, p->filterColor);
       voice->setEnvelope(envelopeTime(attack), envelopeTime(decay),
                          sustain / 255.0f, envelopeTime(release), shape);
     }
@@ -2679,9 +3187,11 @@ static void updatePlaitsAltVoices(ChipNomadState* state) {
   if (!state->plaitsAltVoices[0][0]) return;
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
-  for (int trackIdx = 0; trackIdx < project->tracksCount; ++trackIdx) {
-    PlaybackTrackState* track = &playback->tracks[trackIdx];
+  for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); ++trackIdx) {
+    if (!voiceOwnerValid(state, trackIdx)) continue;
+    PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     PlaitsAltVoice** voices = state->plaitsAltVoices[trackIdx];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 ||
         project->instruments[track->note.instrument].type != InstrumentType::PlaitsAlt) {
       for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) voices[slot]->kill();
@@ -2722,6 +3232,7 @@ static void updatePlaitsAltVoices(ChipNomadState* state) {
     timbre = clampInt(timbre, 0, 32767); morph = clampInt(morph, 0, 32767);
     auxMix = clampInt(auxMix, 0, 255); cutoff = clampInt(cutoff, FILTER_CUTOFF_MIN_HZ, FILTER_CUTOFF_MAX_HZ);
     resonance = clampInt(resonance, 0, 255);
+    recordPlaitsControls(track, harmonics, timbre, morph, auxMix, cutoff, resonance);
     if (track->note.fx[fxEAT].isOn) attack = track->note.fx[fxEAT].fxValue;
     if (track->note.fx[fxEDC].isOn) decay = track->note.fx[fxEDC].fxValue;
     if (track->note.fx[fxESU].isOn) sustain = track->note.fx[fxESU].fxValue;
@@ -2743,7 +3254,7 @@ static void updatePlaitsAltVoices(ChipNomadState* state) {
         (uint16_t)morph, (uint8_t)auxMix, p->envelopeMode, triggerDecay, triggerColor,
         cents / 100.0f, gain / track->chordVoiceCount);
       voice->setFilter(p->filterEnabled != 0, p->filterCharacter, p->filterMode, p->filterSlope24dB != 0,
-        cutoff, resonance / 255.0f);
+        cutoff, resonance / 255.0f, p->filterColor);
       voice->setEnvelope(envelopeTime(attack), envelopeTime(decay),
         sustain / 255.0f, envelopeTime(release), shape);
     }
@@ -2761,6 +3272,7 @@ void chipnomadSetQuality(ChipNomadState* state, ChipNomadQuality quality) {
       state->chips[i]->setQuality(quality);
     }
   }
+  for (auto* chip : state->layerAYChips) if (chip) chip->setQuality(quality);
 }
 
 void chipnomadSetBraidsSettings(ChipNomadState* state, uint8_t bits,
@@ -2848,8 +3360,10 @@ static void updateOPLLVoices(ChipNomadState* state) {
   if (!state->opllVoices[0][0]) return;
   auto* project = &state->audioProject;
   auto* playback = &state->playbackState;
-  for (int t = 0; t < project->tracksCount; ++t) {
-    auto* track = &playback->tracks[t]; auto* voices = state->opllVoices[t];
+  for (int t = 0; t < voiceOwnerLimit(state); ++t) {
+    if (!voiceOwnerValid(state, t)) continue;
+    auto* track = voiceOwnerState(state, t); auto* voices = state->opllVoices[t];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 || !isOPLL(project->instruments[track->note.instrument].type)) {
       for (int v = 0; v < CHORD_MAX_VOICES; ++v) voices[v]->kill();
       continue;
@@ -2876,16 +3390,27 @@ static void updateOPLLVoices(ChipNomadState* state) {
   }
 }
 
+template<typename Voice>
+static void prepareNativePreview(ChipNomadState* state, Voice* voice, uint8_t bit) {
+  if (!(state->nativePreviewReady & bit)) {
+    voice->init((float)state->sampleRate);
+    state->nativePreviewReady |= bit;
+  }
+}
+
 int chipnomadQueueOPLLPreview(ChipNomadState* state, int track, const InstrumentOPLL* patch) {
   if (!state || !state->audioCommands || track < 0 || track >= PROJECT_MAX_TRACKS) return 0;
+  if (patch) prepareNativePreview(state, state->opllPreview, 32);
   return state->audioCommands->pushCommand(11, track, patch ? 1 : 0, 0, 0, nullptr, patch);
 }
 static void updateOPLVoices(ChipNomadState* state) {
   if (!state->oplVoices[0][0]) return;
   auto* project = &state->audioProject;
   auto* playback = &state->playbackState;
-  for (int t = 0; t < project->tracksCount; ++t) {
-    auto* track = &playback->tracks[t]; auto* voices = state->oplVoices[t];
+  for (int t = 0; t < voiceOwnerLimit(state); ++t) {
+    if (!voiceOwnerValid(state, t)) continue;
+    auto* track = voiceOwnerState(state, t); auto* voices = state->oplVoices[t];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 || !isOPL(project->instruments[track->note.instrument].type)) {
       for (int v = 0; v < CHORD_MAX_VOICES; ++v) voices[v]->kill();
       continue;
@@ -2914,14 +3439,17 @@ static void updateOPLVoices(ChipNomadState* state) {
 
 int chipnomadQueueOPLPreview(ChipNomadState* state,int track,InstrumentType type,const InstrumentOPL* patch){
   if(!state||!state->audioCommands||track<0||track>=PROJECT_MAX_TRACKS||!isOPL(type))return 0;
+  if (patch) prepareNativePreview(state, state->oplPreview, 8);
   return state->audioCommands->pushCommand(12,track,patch?1:0,int(type),0,nullptr,nullptr,patch);
 }
 static void updateFourOpVoices(ChipNomadState* state) {
   if (!state->fourOpVoices[0][0]) return;
   auto* project = &state->audioProject;
   auto* playback = &state->playbackState;
-  for (int t = 0; t < project->tracksCount; ++t) {
-    auto* track = &playback->tracks[t]; auto* voices = state->fourOpVoices[t];
+  for (int t = 0; t < voiceOwnerLimit(state); ++t) {
+    if (!voiceOwnerValid(state, t)) continue;
+    auto* track = voiceOwnerState(state, t); auto* voices = state->fourOpVoices[t];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 || !isFourOp(project->instruments[track->note.instrument].type)) {
       for (int v = 0; v < CHORD_MAX_VOICES; ++v) voices[v]->kill();
       continue;
@@ -2950,14 +3478,17 @@ static void updateFourOpVoices(ChipNomadState* state) {
 
 int chipnomadQueueFourOpPreview(ChipNomadState* state,int track,InstrumentType type,const InstrumentFourOp* patch){
   if(!state||!state->audioCommands||track<0||track>=PROJECT_MAX_TRACKS||!isFourOp(type))return 0;
+  if (patch) prepareNativePreview(state, state->fourOpPreview, 4);
   return state->audioCommands->pushCommand(15,track,patch?1:0,int(type),0,nullptr,nullptr,nullptr,nullptr,nullptr,patch);
 }
 static void updateSimpleChipVoices(ChipNomadState* state) {
   if (!state->simpleChipVoices[0][0]) return;
   auto* project = &state->audioProject;
   auto* playback = &state->playbackState;
-  for (int t = 0; t < project->tracksCount; ++t) {
-    auto* track = &playback->tracks[t]; auto* voices = state->simpleChipVoices[t];
+  for (int t = 0; t < voiceOwnerLimit(state); ++t) {
+    if (!voiceOwnerValid(state, t)) continue;
+    auto* track = voiceOwnerState(state, t); auto* voices = state->simpleChipVoices[t];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 || !isSimpleChip(project->instruments[track->note.instrument].type)) {
       for (int v = 0; v < CHORD_MAX_VOICES; ++v) voices[v]->kill();
       continue;
@@ -2997,6 +3528,7 @@ static void updateSimpleChipVoices(ChipNomadState* state) {
 
 int chipnomadQueueSimpleChipPreview(ChipNomadState* state,int track,InstrumentType type,const InstrumentSimpleChip* patch){
   if(!state||!state->audioCommands||track<0||track>=PROJECT_MAX_TRACKS||!isSimpleChip(type))return 0;
+  if (patch) prepareNativePreview(state, state->simpleChipPreview, 2);
   return state->audioCommands->pushCommand(13,track,patch?1:0,int(type),0,nullptr,nullptr,nullptr,patch);
 }
 
@@ -3004,8 +3536,10 @@ static void updateDX7Voices(ChipNomadState* state) {
   if (!state->dx7Voices[0][0]) return;
   auto* project = &state->audioProject;
   auto* playback = &state->playbackState;
-  for (int t = 0; t < project->tracksCount; ++t) {
-    auto* track = &playback->tracks[t]; auto* voices = state->dx7Voices[t];
+  for (int t = 0; t < voiceOwnerLimit(state); ++t) {
+    if (!voiceOwnerValid(state, t)) continue;
+    auto* track = voiceOwnerState(state, t); auto* voices = state->dx7Voices[t];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 || project->instruments[track->note.instrument].type!=InstrumentType::DX7) {
       for (int v = 0; v < CHORD_MAX_VOICES; ++v) voices[v]->kill();
       continue;
@@ -3034,6 +3568,7 @@ static void updateDX7Voices(ChipNomadState* state) {
 
 int chipnomadQueueDX7Preview(ChipNomadState* state,int track,const InstrumentDX7* patch) {
   if(!state||!state->audioCommands||track<0||track>=PROJECT_MAX_TRACKS||(patch&&!validDX7(*patch)))return 0;
+  if (patch) prepareNativePreview(state, state->dx7Preview, 16);
   return state->audioCommands->pushCommand(14,track,patch?1:0,0,0,nullptr,nullptr,nullptr,nullptr,patch);
 }
 
@@ -3041,8 +3576,10 @@ static void updateSIDVoices(ChipNomadState* state) {
   if (!state->sidVoices[0][0]) return;
   auto* project = &state->audioProject;
   auto* playback = &state->playbackState;
-  for (int t = 0; t < project->tracksCount; ++t) {
-    auto* track = &playback->tracks[t]; auto* voices = state->sidVoices[t];
+  for (int t = 0; t < voiceOwnerLimit(state); ++t) {
+    if (!voiceOwnerValid(state, t)) continue;
+    auto* track = voiceOwnerState(state, t); auto* voices = state->sidVoices[t];
+    if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 || project->instruments[track->note.instrument].type!=InstrumentType::SID) {
       for (int v = 0; v < CHORD_MAX_VOICES; ++v) voices[v]->kill();
       continue;
@@ -3095,6 +3632,7 @@ int chipnomadQueueMonkPreview(ChipNomadState* state, int track, const Instrument
 
 int chipnomadQueueSIDPreview(ChipNomadState* state,int track,const InstrumentSID* patch){
  if(!state||!state->audioCommands||track<0||track>=PROJECT_MAX_TRACKS||(patch&&!validSID(*patch)))return 0;
+ if (patch) prepareNativePreview(state, state->sidPreview, 1);
  return state->audioCommands->pushCommand(16,track,patch?1:0,0,0,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,patch);
 }
 
@@ -3102,8 +3640,9 @@ int chipnomadQueueSIDPreview(ChipNomadState* state,int track,const InstrumentSID
 static void updateSQ80Voices(ChipNomadState* state) {
   auto* project = &state->audioProject;
   auto* playback = &state->playbackState;
-  for (int t = 0; t < project->tracksCount; ++t) {
-    auto* track = &playback->tracks[t]; auto* voices = state->sq80Voices[t];
+  for (int t = 0; t < voiceOwnerLimit(state); ++t) {
+    if (!voiceOwnerValid(state, t)) continue;
+    auto* track = voiceOwnerState(state, t); auto* voices = state->sq80Voices[t];
     if (!voices[0]) continue;
     if (track->note.instrument == EMPTY_VALUE_8 || project->instruments[track->note.instrument].type!=InstrumentType::SQ80ESQ) {
       for (int v = 0; v < CHORD_MAX_VOICES; ++v) voices[v]->kill();
@@ -3139,6 +3678,7 @@ static void updateSQ80Voices(ChipNomadState* state) {
 
 int chipnomadQueueSQ80Preview(ChipNomadState* state,int track,const InstrumentSQ80* p){
  if(!state||!state->audioCommands||track<0||track>=PROJECT_MAX_TRACKS||(p&&!validSQ80(*p)))return 0;
+ if (p) prepareNativePreview(state, state->sq80Preview, 64);
  return state->audioCommands->pushCommand(18,track,p?1:0,0,0,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,p);
 }
 #endif

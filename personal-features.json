@@ -1,7 +1,7 @@
 {
   "upstream": "paiheulevrai/Choochootracker",
   "upstream_branch": "main",
-  "upstream_commit": "4b58e4804404ad339b9f9275b233e85f5cfe2105",
+  "upstream_commit": "77907e06fa339ac53804597591e83cdea09d7de9",
   "personal_branch": "personal/r36h",
   "update_policy": "Personal combines upstream main, my additions not yet incorporated upstream, and my experiments. Keep unmerged additions, including pending or declined submissions. Once incorporated upstream, replace my earlier implementation with the maintainer's merged version, including his fixes and changes; remove duplicate code and controls. Test, preserve user data, record commit, and retain rollback before installation.",
   "excluded_features": {
@@ -158,7 +158,20 @@
       "title": "Experimental SQ80/ESQ C++ synth",
       "branch": "experimental/sq80esq",
       "upstream_status": "personal experiment; no PR",
-      "integration_policy": "Retain in device personal and web builds; user waveform/preset banks remain private external assets."
+      "integration_policy": "Retain in device personal and web builds; user waveform/preset banks remain private external assets.",
+      "upstream_integration_20261101": {
+        "date": "2026-11-01",
+        "upstream_commit": "77907e06fa339ac53804597591e83cdea09d7de9",
+        "integration_branch": "personal/r36h",
+        "changes": [
+          "Independent SQ80 Layer voice owners and allocation",
+          "Deferred native preview initialization with audio locking in both browser and SysEx auditions",
+          "Stable saved instrument ID 28 and existing performance FX IDs"
+        ],
+        "regression": "Synthetic-bank Layer rendering, patch preservation and stop in tracker/tests/test_sq80.cpp",
+        "synthesis": "Hybrid engine and native SQ80 filter unchanged; no shared Filter Color added",
+        "private_assets_bundled": false
+      }
     },
     {
       "id": "monksynth",
@@ -325,7 +338,20 @@
       "build_flag": "CHOOCHOO_EXPERIMENTAL_SQ80ESQ=1",
       "normal_build_default": "OFF",
       "documentation": "docs/sq80esq.md",
-      "engine_source_commit": "b3c90fc2f2bea9afb994c166bc5177352e1cca35"
+      "engine_source_commit": "b3c90fc2f2bea9afb994c166bc5177352e1cca35",
+      "upstream_integration_20261101": {
+        "date": "2026-11-01",
+        "upstream_commit": "77907e06fa339ac53804597591e83cdea09d7de9",
+        "integration_branch": "personal/r36h",
+        "changes": [
+          "Independent SQ80 Layer voice owners and allocation",
+          "Deferred native preview initialization with audio locking in both browser and SysEx auditions",
+          "Stable saved instrument ID 28 and existing performance FX IDs"
+        ],
+        "regression": "Synthetic-bank Layer rendering, patch preservation and stop in tracker/tests/test_sq80.cpp",
+        "synthesis": "Hybrid engine and native SQ80 filter unchanged; no shared Filter Color added",
+        "private_assets_bundled": false
+      }
     }
   ],
   "personal_fixes": [
@@ -943,6 +969,38 @@
       "Paused Vita"
     ],
     "device_installation": "Authorized through mounted card after the soundfont copy; preserve launcher, settings, songs and USER assets",
+    "validation": "Exact source and results recorded in task receipts"
+  },
+  "harmonization_20261101": {
+    "upstream_commit": "77907e06fa339ac53804597591e83cdea09d7de9",
+    "targets": [
+      "personal web deployment",
+      "R36H device personal build via Wi-Fi SSH"
+    ],
+    "adopted": [
+      "Layer and Audio In instruments",
+      "Instrument and master EQ",
+      "Stereo Width insert",
+      "Sampler loop-start and crossfade",
+      "Furnace import/export code (UI remains desktop/Android-only)",
+      "MIDI clock and transport output",
+      "Deferred startup and rendering optimizations",
+      "Battery runtime estimate"
+    ],
+    "retained": [
+      "SQ80/ESQ with Layer voices and deferred preview initialization",
+      "Beads",
+      "Lucky",
+      "Personal appearance and browser persistence",
+      "Existing personal instrument and effect IDs",
+      "Private library compatibility"
+    ],
+    "excluded": [
+      "Ableton Link and its dependencies",
+      "MP3 and Opus sample codecs",
+      "Paused Vita"
+    ],
+    "device_installation": "Preserve launcher, settings, projects and USER library; focused app rollback",
     "validation": "Exact source and results recorded in task receipts"
   }
 }

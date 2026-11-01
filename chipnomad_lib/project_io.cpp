@@ -9,8 +9,12 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <io.h>
+#elif !defined(WEB_BUILD)
+#include <unistd.h>
 #endif
 #include "project.h"
+#include "synth/instrument_eq.h"
 #include "opll_presets.h"
 #include "opl_patch.h"
 #include "four_op_patch.h"
@@ -23,7 +27,7 @@
 
 // Shared state
 char projectFileError[41];
-int projectFileVersion = 7;  // Default to current version
+int projectFileVersion = 12;  // Default to current version
 static char chipNames[][16] = { "AY8910" };
 
 // Peek/consume implementation - single global buffer (ChipNomad is single-threaded)
@@ -580,6 +584,11 @@ static int loadTable(FILE* file, Table* table, Project* p) {
     table->rows[d].pitchOffset = scanByteOrEmpty(line + 2);
     // Volume
     table->rows[d].volume = scanByteOrEmpty(line + 5);
+    if (table->rows[d].volume != EMPTY_VALUE_8) {
+      if (projectFileVersion < 11) table->rows[d].volume =
+        (std::min(int(table->rows[d].volume), 15) * PHRASE_VOLUME_MAX + 7) / 15;
+      else if (table->rows[d].volume > PHRASE_VOLUME_MAX) table->rows[d].volume = PHRASE_VOLUME_MAX;
+    }
     // FX
     for (int e = 0; e < 4; e++) {
       table->rows[d].fx[e][0] = scanFX(line + 8 + e * 7, p);
@@ -705,6 +714,76 @@ static bool readInsertFields(const char* line, const char* prefix, unsigned* val
   return *cursor == 0;
 }
 
+// EQ settings as "shape,Hz,gain,Q" for each band.
+static void saveEQSettings(FILE* file, const InstrumentEQ& eq) {
+  for (int i = 0; i < INSTRUMENT_EQ_BANDS; ++i) {
+    const InstrumentEQBand& b = eq.bands[i];
+    fprintf(file, "%s%d,%u,%d,%u", i ? "," : "", (int)b.shape, b.frequency, b.gain, b.q);
+  }
+  fprintf(file, "\n");
+}
+
+static bool loadEQSettings(const char* text, InstrumentEQ* eq) {
+  int v[4 * INSTRUMENT_EQ_BANDS];
+  char tail;
+  if (sscanf(text, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d %c", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5],
+             &v[6], &v[7], &v[8], &v[9], &v[10], &v[11], &tail) != 12) return false;
+  InstrumentEQ loaded;
+  for (int i = 0; i < INSTRUMENT_EQ_BANDS; ++i) {
+    const int* b = v + i * 4;
+    if (b[0] < 0 || b[0] >= (int)EQShape::totalCount || b[1] < kEQFrequencyMin || b[1] > kEQFrequencyMax ||
+        b[2] < kEQGainMin || b[2] > kEQGainMax || b[3] < 0 || b[3] > 255) return false;
+    // Q is kept within range rather than refused, so a narrower Q saved by
+    // an earlier build still loads.
+    const int q = b[3] < kEQQMin ? kEQQMin : b[3] > kEQQMax ? kEQQMax : b[3];
+    loaded.bands[i] = {(EQShape)b[0], (uint16_t)b[1], (int8_t)b[2], (uint8_t)q};
+  }
+  *eq = loaded;
+  return true;
+}
+
+// EQ banks come after the AY wavetables, where older versions stop reading.
+// Only banks that differ from a new one are written.
+static void projectSaveEQBanks(FILE* file, Project* project) {
+  bool any = !instrumentEQIsDefault(project->masterEQ);
+  for (const auto& eq : project->eqBanks) any |= !instrumentEQIsDefault(eq);
+  if (!any) return;
+  fprintf(file, "\n## EQ banks\n\n");
+  for (int bank = 0; bank < PROJECT_EQ_BANKS; ++bank) {
+    if (instrumentEQIsDefault(project->eqBanks[bank])) continue;
+    fprintf(file, "%02X ", bank);
+    saveEQSettings(file, project->eqBanks[bank]);
+  }
+  if (!instrumentEQIsDefault(project->masterEQ)) {
+    fprintf(file, "%02X ", PROJECT_MASTER_EQ_BANK);
+    saveEQSettings(file, project->masterEQ);
+  }
+}
+
+static int projectLoadEQBanks(FILE* file, Project* p) {
+  char* line = peekLine(file);
+  if (line == NULL || strcmp(line, "## EQ banks")) return 0;  // optional
+  consumeLine(file);
+  while ((line = peekLine(file)) != NULL) {
+    if (!strcmp(line, "EOF") || !strncmp(line, "##", 2)) return 0;
+    unsigned bank;
+    int offset = 0;
+    if (sscanf(line, "%2X %n", &bank, &offset) != 1 || !offset) {
+      snprintf(projectFileError, 40, "Invalid EQ bank");
+      return 1;
+    }
+    InstrumentEQ* eq = bank == PROJECT_MASTER_EQ_BANK ? &p->masterEQ :
+      bank < PROJECT_EQ_BANKS ? &p->eqBanks[bank] : NULL;
+    if (!eq ||
+        !loadEQSettings(line + offset, eq)) {
+      snprintf(projectFileError, 40, "Invalid EQ bank");
+      return 1;
+    }
+    consumeLine(file);
+  }
+  return 1;
+}
+
 static int projectLoadInternal(FILE* file, Project* project) {
   char buf[128];
   int tempLinearPitch;
@@ -727,7 +806,11 @@ static int projectLoadInternal(FILE* file, Project* project) {
 
   // Detect version
   if (strlen(version) > 0) {
-    if (strncmp(version, " 10.0", 5) == 0) {
+    if (strncmp(version, " 12.0", 5) == 0) {
+      projectFileVersion = 12;
+    } else if (strncmp(version, " 11.0", 5) == 0) {
+      projectFileVersion = 11;
+    } else if (strncmp(version, " 10.0", 5) == 0) {
       projectFileVersion = 10;
     } else if (strncmp(version, " 9.0", 4) == 0) {
       projectFileVersion = 9;
@@ -1094,6 +1177,7 @@ static int projectLoadInternal(FILE* file, Project* project) {
   if (projectLoadTables(file, &p)) { projectFree(&p); return 1; }
   snprintf(projectFileError, 40, "Invalid wavetable data");
   if (projectLoadAYWavetables(file, &p)) { projectFree(&p); return 1; }
+  if (projectLoadEQBanks(file, &p)) { projectFree(&p); return 1; }
 
   if (projectFileVersion < 5) {
     auto oldCents = [](uint8_t value) {
@@ -1341,7 +1425,13 @@ int projectLoad(Project* p, const char* path) {
   resetPeekConsume();  // Ensure clean state
 
   std::vector<uint8_t> archive;
-  if (cctReadFile(path, &archive) == 0 && cctLooksLikeZip(archive)) {
+  // Detect archives without reading every text project twice.
+  FILE* probe = fopen(path, "rb");
+  uint8_t signature[4] = {};
+  const size_t signatureSize = probe ? fread(signature, 1, sizeof(signature), probe) : 0;
+  if (probe) fclose(probe);
+  const bool isArchive = signatureSize == 4 && signature[0] == 'P' && signature[1] == 'K';
+  if (isArchive && cctReadFile(path, &archive) == 0 && cctLooksLikeZip(archive)) {
     std::vector<uint8_t> projectData;
     if (cctReadZip(archive, "project.cct", &projectData)) {
       snprintf(projectFileError, 40, "Invalid project archive");
@@ -1599,20 +1689,8 @@ static int projectSaveAYWavetables(FILE* file, Project* project) {
 }
 
 static int projectSaveInternal(FILE* file, Project* project) {
-  bool nativeChips = false;
-  for (const auto& instrument : project->instruments) nativeChips |= (instrument.type==InstrumentType::Monk || instrument.type==InstrumentType::SQ80ESQ || instrument.type==InstrumentType::SID || instrument.type==InstrumentType::DX7 || isOPLL(instrument.type) || (isOPL(instrument.type) || isFourOp(instrument.type)) || isSimpleChip(instrument.type));
-  for (const auto& phrase : project->phrases) for (const auto& row : phrase.rows) for (const auto& fx : row.fx) nativeChips |= fx.command >= fxFBR && fx.command < fxTotalCount;
-  for (const auto& table : project->tables) for (const auto& row : table.rows) for (const auto& fx : row.fx) nativeChips |= fx.command >= fxFBR && fx.command < fxTotalCount;
-  bool sourcePrograms=false;
-  for(const auto& i:project->instruments)sourcePrograms |= i.type==InstrumentType::SID?bool(i.chip.sid.program.format):isSimpleChip(i.type)?bool(i.chip.simpleChip.program.format):false;
-  // Native formats 6-8 predate upstream's expanded phrase volume. Format 9
-  // distinguishes new 00-7F songs while retaining their native patches and FX.
-  // Plain projects stay at 7.0: this fork's 7.0 carries the redefined SLP
-  // playback values (0=fwd/1=rev/2=loop/3=ping-pong) and the 6-field Scale
-  // line, so writing 6.0 would re-trigger the <7 SLP value migration on
-  // reload and corrupt loop modes. Upstream never wrote 7.0 files, so the
-  // number stays unambiguous. Native-chip projects use upstream's 9/10.
-  fprintf(file, "# ChooChooTracker Module %d.0\n\n", sourcePrograms ? 10 : nativeChips ? 9 : 7);
+  // Format 11 marks table volumes as 00-7F. Older files use 00-0F.
+  fprintf(file, "# ChooChooTracker Module 12.0\n\n");
 
   fprintf(file, "- Title: %s\n", project->title);
   fprintf(file, "- Author: %s\n", project->author);
@@ -1706,13 +1784,25 @@ static int projectSaveInternal(FILE* file, Project* project) {
   projectSaveInstruments(file, project);
   projectSaveTables(file, project);
   projectSaveAYWavetables(file, project);
+  projectSaveEQBanks(file, project);
   fprintf(file, "EOF\n");
   return 0;
 }
 
-static int closeProjectOutput(FILE* file, int result) {
+int fileCloseSynced(FILE* file, int result) {
   if (!file) return 1;
   if (result == 0 && fflush(file) != 0) result = 1;
+#ifndef WEB_BUILD
+  // Ask the system to put the data on the storage device before the caller
+  // renames the file into place. Otherwise a handheld switched off (or an SD
+  // card removed) soon after a save can keep the new name with only part of
+  // the data. Best effort: a failure here does not fail the save.
+#ifdef _WIN32
+  if (result == 0) _commit(_fileno(file));
+#else
+  if (result == 0) fsync(fileno(file));
+#endif
+#endif
   if (ferror(file)) result = 1;
   if (fclose(file) != 0) result = 1;
   return result;
@@ -1782,7 +1872,7 @@ static int projectSaveDirect(Project* p, const char* path) {
       return 1;
     }
     int result = cctWriteZip(file, entries);
-    result = closeProjectOutput(file, result);
+    result = fileCloseSynced(file, result);
     if (result != 0 && projectFileError[0] == 0) {
       snprintf(projectFileError, 40, "Can't write save file");
     }
@@ -1796,7 +1886,7 @@ static int projectSaveDirect(Project* p, const char* path) {
   }
 
   int result = projectSaveInternal(file, p);
-  result = closeProjectOutput(file, result);
+  result = fileCloseSynced(file, result);
   if (result != 0 && projectFileError[0] == 0) {
     snprintf(projectFileError, 40, "Can't write save file");
   }
@@ -1804,7 +1894,7 @@ static int projectSaveDirect(Project* p, const char* path) {
 }
 
 #ifndef WEB_BUILD
-static int replaceProjectFile(const char* tempPath, const char* path) {
+int fileReplace(const char* tempPath, const char* path) {
 #ifdef _WIN32
   return MoveFileExA(tempPath, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : 1;
 #else
@@ -1830,7 +1920,7 @@ int projectSave(Project* p, const char* path) {
     return result;
   }
 
-  if (replaceProjectFile(tempPath.c_str(), path) != 0) {
+  if (fileReplace(tempPath.c_str(), path) != 0) {
     remove(tempPath.c_str());
     snprintf(projectFileError, 40, "Can't replace save file");
     return 1;
@@ -1852,15 +1942,16 @@ int instrumentSave(Project* project, const char* path, int instrumentIdx) {
     return 1;
   }
 
-  bool nativeFormat = (project->instruments[instrumentIdx].type==InstrumentType::Monk || project->instruments[instrumentIdx].type==InstrumentType::SQ80ESQ || project->instruments[instrumentIdx].type==InstrumentType::SID || project->instruments[instrumentIdx].type==InstrumentType::DX7 || isOPLL(project->instruments[instrumentIdx].type) || (isOPL(project->instruments[instrumentIdx].type) || isFourOp(project->instruments[instrumentIdx].type)) || isSimpleChip(project->instruments[instrumentIdx].type));
-  for (const auto& row : project->tables[instrumentIdx].rows) for (const auto& fx : row.fx) nativeFormat |= fx.command >= fxFBR && fx.command < fxTotalCount;
-  bool absoluteLevels=false;
-  for(const auto& row:project->tables[instrumentIdx].rows)for(const auto& fx:row.fx)absoluteLevels |= fx.command>=fxOL1&&fx.command<=fxFBK;
-  const auto& inst=project->instruments[instrumentIdx];
-  bool sourceProgram=inst.type==InstrumentType::SID?bool(inst.chip.sid.program.format):isSimpleChip(inst.type)?bool(inst.chip.simpleChip.program.format):false;
-  fprintf(file, "# ChipNomad Instrument %d.0\n\n", sourceProgram ? 9 : absoluteLevels ? 8 : nativeFormat ? 7 : 5);
+  fprintf(file, "# ChipNomad Instrument 11.0\n\n");
   instrumentSaveData(file, 0, &project->instruments[instrumentIdx]);
   saveTable(file, 0, &project->tables[instrumentIdx]);
+  // The EQ travels with the instrument, after the table where older
+  // versions stop reading. Loading puts it in a bank of the project.
+  const uint8_t bank = project->instruments[instrumentIdx].eq;
+  if (bank < PROJECT_EQ_BANKS) {
+    fprintf(file, "\n### EQ\n\n- Settings: ");
+    saveEQSettings(file, project->eqBanks[bank]);
+  }
 
   fclose(file);
   return 0;
@@ -1876,7 +1967,11 @@ static int instrumentLoadInternal(FILE* file, Project* project, int instrumentId
 
   // Detect version
   if (strlen(line) > 22) {
-    if (strncmp(line + 22, " 9.0", 4) == 0) {
+    if (strncmp(line + 22, " 11.0", 5) == 0) {
+      projectFileVersion = 12;
+    } else if (strncmp(line + 22, " 10.0", 5) == 0) {
+      projectFileVersion = 11;
+    } else if (strncmp(line + 22, " 9.0", 4) == 0) {
       projectFileVersion = 9;
     } else if (strncmp(line + 22, " 8.0", 4) == 0) {
       projectFileVersion = 8;
@@ -1926,6 +2021,18 @@ static int instrumentLoadInternal(FILE* file, Project* project, int instrumentId
   consumeLine(file);
   if (loadTable(file, &project->tables[instrumentIdx], project)) return 1;
 
+  // The instrument's EQ, held in its own bank number until it is adopted.
+  Instrument& instrument = project->instruments[instrumentIdx];
+  line = peekLine(file);
+  if (line && !strcmp(line, "### EQ")) {
+    consumeLine(file);
+    line = peekLine(file);
+    snprintf(projectFileError, 40, "Invalid EQ data");
+    if (!line || strncmp(line, "- Settings: ", 12) || instrument.eq >= PROJECT_EQ_BANKS ||
+        !loadEQSettings(line + 12, &project->eqBanks[instrument.eq])) return 1;
+    consumeLine(file);
+  }
+
   return 0;
 }
 
@@ -1936,7 +2043,7 @@ static int instrumentLoadStream(Project* project, FILE* file, int instrumentIdx)
   if (!file) return 1;
   int result;
   const char* header = peekLine(file);
-  if (header && (strncmp(header, "# ChipNomad Instrument 6.0", 25) == 0 || strncmp(header, "# ChipNomad Instrument 7.0", 25) == 0 || strncmp(header, "# ChipNomad Instrument 8.0",25)==0 || strncmp(header,"# ChipNomad Instrument 9.0",25)==0)) {
+  if (header && (strncmp(header, "# ChipNomad Instrument 6.0", 25) == 0 || strncmp(header, "# ChipNomad Instrument 7.0", 25) == 0 || strncmp(header, "# ChipNomad Instrument 8.0",25)==0 || strncmp(header,"# ChipNomad Instrument 9.0",25)==0 || strncmp(header,"# ChipNomad Instrument 10.0",27)==0 || strncmp(header,"# ChipNomad Instrument 11.0",27)==0)) {
     auto temporary = std::make_unique<Project>();
     projectInit(temporary.get());
     result = instrumentLoadInternal(file, temporary.get(), instrumentIdx);
@@ -1945,6 +2052,8 @@ static int instrumentLoadStream(Project* project, FILE* file, int instrumentIdx)
       instrumentClear(&project->instruments[instrumentIdx]);
       project->instruments[instrumentIdx] = temporary->instruments[instrumentIdx];
       project->tables[instrumentIdx] = temporary->tables[instrumentIdx];
+      uint8_t& bank = project->instruments[instrumentIdx].eq;
+      if (bank < PROJECT_EQ_BANKS) bank = instrumentEQAdopt(project, temporary->eqBanks[bank], instrumentIdx);
       temporary->instruments[instrumentIdx] = {}; // Ownership moved, including sample buffers.
     }
     projectFree(temporary.get());

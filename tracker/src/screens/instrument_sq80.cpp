@@ -1,3 +1,4 @@
+#include "corelib_audio.h"
 #include "screen_instrument.h"
 #if CHOOCHOO_EXPERIMENTAL_SQ80ESQ
 #include "user_preset_browser.h"
@@ -70,7 +71,7 @@ namespace {
 std::vector<ExternalPreset> imported;std::vector<SelectionItem> importChoices;
 void cancelImport(){chipnomadQueueSQ80Preview(chipnomadState,*pSongTrack,nullptr);screenSetup(&screenInstrument,cInstrument);}
 void selectImport(int n){cancelImport();if(n<0||size_t(n)>=imported.size())return;auto before=current()->chip.sq80;instrumentClear(current());*current()=imported[n].instrument;current()->chip.sq80.velocity=before.velocity;current()->chip.sq80.factory=before.factory;projectModified=1;}
-void previewImport(int n,bool held){if(held&&n>=0&&size_t(n)<imported.size()){auto p=imported[n].instrument.chip.sq80;p.velocity=current()->chip.sq80.velocity;chipnomadQueueSQ80Preview(chipnomadState,*pSongTrack,&p);}else chipnomadQueueSQ80Preview(chipnomadState,*pSongTrack,nullptr);}
+void previewImport(int n,bool held){if(held&&n>=0&&size_t(n)<imported.size()){auto p=imported[n].instrument.chip.sq80;p.velocity=current()->chip.sq80.velocity;audioLock();chipnomadQueueSQ80Preview(chipnomadState,*pSongTrack,&p);audioUnlock();}else chipnomadQueueSQ80Preview(chipnomadState,*pSongTrack,nullptr);}
 }
 void instrumentSQ80Import(const char* path){
  std::vector<uint8_t> bytes;std::string error;instrumentSQ80LoadBanks();

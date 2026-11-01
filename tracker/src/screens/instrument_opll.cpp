@@ -1,6 +1,7 @@
 #include "screen_instrument.h"
 #include "selection_popup.h"
 #include "corelib_gfx.h"
+#include "corelib_audio.h"
 #include "opll_presets.h"
 #include "chipnomad_lib.h"
 #include "utils.h"
@@ -11,8 +12,10 @@ static SelectionItem programs[15];
 static Instrument* current() { return &chipnomadState->project.instruments[cInstrument]; }
 static void previewPreset(int program, bool held) {
   Instrument temporary = *current();
+  audioLock();
   if (held && opllApplyPreset(&temporary, program)) chipnomadQueueOPLLPreview(chipnomadState, *pSongTrack, &temporary.chip.opll);
   else chipnomadQueueOPLLPreview(chipnomadState, *pSongTrack, nullptr);
+  audioUnlock();
 }
 static void selectPreset(int program) {
   previewPreset(0, false);
@@ -30,9 +33,10 @@ static int columns(int row) { return row < 3 ? instrumentCommonColumnCount(row) 
 static void drawStatic() {
   instrumentCommonDrawStatic();
   instrumentFMAmpDrawStatic();
+  gfxSetFgColor(appSettings.colorScheme.textLabel);
+  gfxPrint(0, 6, "Bank"); gfxPrint(0, 7, "Preset"); gfxPrint(0, 9, "Fine ct");
   gfxSetFgColor(appSettings.colorScheme.textDefault);
-  gfxPrint(0, 6, "Bank"); gfxPrint(9, 6, current()->type == InstrumentType::VRC7 ? "VRC7 / DS1001" : "OPLL / YM2413");
-  gfxPrint(0, 7, "Preset"); gfxPrint(0, 9, "Fine ct");
+  gfxPrint(9, 6, current()->type == InstrumentType::VRC7 ? "VRC7 / DS1001" : "OPLL / YM2413");
 }
 static void drawCursor(int col, int row) {
   if (row == 5) { instrumentFMToneDrawCursor(col); return; }

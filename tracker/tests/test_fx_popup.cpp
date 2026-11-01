@@ -78,7 +78,7 @@ TEST_CASE("Lane FX popup keeps every existing engine and insert command visible"
       }
     }
   }
-  CHECK(engines == 27 + CHOOCHOO_EXPERIMENTAL_SQ80ESQ);
+  CHECK(engines == int(InstrumentType::totalCount) - 4 + CHOOCHOO_EXPERIMENTAL_SQ80ESQ);
 }
 
 TEST_CASE("Lane FX group spacing stays compact when switching help types") {

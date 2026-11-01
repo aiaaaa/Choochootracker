@@ -43,10 +43,13 @@ with sync_playwright() as p:
   assert first.locator('#audio-status').inner_text()==''
   first.locator('[data-button="4"]').tap()
   first.wait_for_function("audioActivated && !audioRecovering && getAudio().state==='running'",timeout=5000)
-  assert first.evaluate('getAudio()===initialAudio')
+  # Upstream defers engine/output creation until CONTINUE, OPEN or NEW.
+  assert first.evaluate('!initialAudio && !!getAudio()')
+  first.evaluate("window.firstAudio=getAudio();window.dispatchEvent(new Event('focus'));")
+  assert first.evaluate('getAudio()===firstAudio')
   assert first.locator('#audio-status').inner_text()==''
   startup.close()
-  print('Autoplay-blocked startup/focus/wake stayed quiet; first touch activated the existing output',flush=True)
+  print('Deferred startup/focus/wake stayed quiet; first touch created and activated one output',flush=True)
   page.goto(url);ready(page);page.locator('#canvas').click()
   # Fetch/decode the actual linked icons and install metadata, locally or live.
   icons=page.evaluate("""async ()=>{
@@ -82,10 +85,14 @@ with sync_playwright() as p:
   page.locator('#canvas').click();key('x');key('Shift+ArrowDown')
   for _ in range(5):key('ArrowDown')
   key('x');key('x')
-  for _ in range(11):key('ArrowDown')
+  # Thirteen colors plus the name precede the Save/Load/Reset row.
+  for _ in range(14):key('ArrowDown')
   key('ArrowRight');key('x');page.screenshot(path=str(root/'.tmp/theme-file-picker.png'))
-  # File browser has parent entry, IDE folder, then alphabetically sorted files.
-  for _ in range(5):key('ArrowDown')
+  # Upstream organizes the personal theme inside the IDE collection.
+  key('ArrowDown');key('x')
+  theme_index=page.evaluate("FS.readdir('/themes/IDEColorThemes').filter(n=>n.endsWith('.cth')).sort().indexOf('NostromoAmberDa2.cth')")
+  assert theme_index>=0
+  for _ in range(theme_index+1):key('ArrowDown')
   key('x');page.wait_for_timeout(600)
   page.screenshot(path=str(root/'.tmp/theme-loaded.png'))
   print('Selected theme settings:',page.evaluate("FS.readFile('/user/settings.txt',{encoding:'utf8'}).split('\\n').filter(x=>x.startsWith('themeName:')||x.startsWith('colorBackground:'))"),flush=True)

@@ -215,6 +215,25 @@ TEST_CASE("SQ80 sustained chord tails remain audible after a smaller chord and s
  CHECK_FALSE(state->sq80Voices[0][1]->active());CHECK_FALSE(state->sq80Voices[0][2]->active());
  chipnomadQueuePlaybackStop(state.get());chipnomadRender(state.get(),out,480);for(auto*v:state->sq80Voices[0])CHECK_FALSE(v->active());
 }
+TEST_CASE("Layer renders a personal SQ80 child and stops it") {
+ bank();fillFXNames();
+ auto state=std::unique_ptr<ChipNomadState,decltype(&chipnomadDestroy)>(chipnomadCreate(),chipnomadDestroy);
+ auto& p=state->project;projectInitAY(&p);p.tracksCount=1;p.tickRate=50;p.linearPitch=1;calculateLinearPitchTable12TET(&p);
+ getInstrumentFunctions(InstrumentType::Layer).init(&p.instruments[0]);
+ getInstrumentFunctions(InstrumentType::SQ80ESQ).init(&p.instruments[1]);
+ p.instruments[0].chip.layer.entries[0].instrument=1;
+ auto before=p.instruments[1];
+ chipnomadInitChips(state.get(),48000,nullptr);REQUIRE(chipnomadReserveRenderBuffers(state.get(),480)==0);
+ REQUIRE(chipnomadQueuePlaybackPreviewNote(state.get(),0,48,0));
+ double energy=0;float out[960];
+ for(int n=0;n<8;++n){REQUIRE(chipnomadRender(state.get(),out,480)==480);for(float v:out){REQUIRE(std::isfinite(v));energy+=v*v;}}
+ CHECK(energy>1e-5);
+ REQUIRE(state->sq80Voices[PROJECT_MAX_TRACKS][0]!=nullptr);
+ CHECK(state->sq80Voices[PROJECT_MAX_TRACKS][0]->active());
+ CHECK(memcmp(&before,&p.instruments[1],sizeof(before))==0);
+ chipnomadQueuePlaybackStop(state.get());chipnomadRender(state.get(),out,480);
+ for(auto* voice:state->sq80Voices[PROJECT_MAX_TRACKS]) CHECK_FALSE(voice->active());
+}
 TEST_CASE("SQ80 Factory collections contain thirteen loadable credited presets"){
  UserPresets library;library.setup("packaging/common/instruments/FACTORY/sq80esq",InstrumentType::SQ80ESQ);std::string error;auto refs=library.scan(error);INFO(error);REQUIRE(refs.size()==13);
  auto p=std::make_unique<Project>();projectInitAY(p.get());for(const auto&ref:refs){CAPTURE(ref.path);REQUIRE(library.load(ref,p.get(),0,error));CHECK(validSQ80(p->instruments[0].chip.sq80));}projectFree(p.get());

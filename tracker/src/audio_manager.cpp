@@ -4,10 +4,13 @@
 #include <stdio.h>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <limits.h>
 #include <string.h>
 #include "audio_manager.h"
+#include "app.h"
 #include "audio_input_manager.h"
+#include "output_safety_limiter.h"
 #include "corelib_audio.h"
 
 #include "chipnomad_lib.h"
@@ -35,6 +38,7 @@ static int byowtblPreviewOscillator;
 static uint64_t byowtblPreviewFrames;
 static float* floatBuffer;
 static float* samplePreviewBuffer;
+static OutputSafetyLimiter outputLimiter;
 
 enum { PREVIEW_NONE, PREVIEW_PCM, PREVIEW_AY, PREVIEW_SCWF, PREVIEW_BYOWTBL };
 static constexpr double previewTwoPi = 6.28318530717958647692;
@@ -124,27 +128,26 @@ static void audioCallback(int16_t* buffer, int stereoSamples) {
   // A short render is normal when a song ends. Preserve its valid prefix;
   // pre-clear also makes an early render failure safe without stale samples.
   memset(floatBuffer, 0, stereoSamples * 2 * sizeof(*floatBuffer));
-  chipnomadRender(chipnomadState, floatBuffer, stereoSamples);
-  renderPreview(samplePreviewBuffer, stereoSamples);
-  for (int i = 0; i < stereoSamples * 2; ++i) floatBuffer[i] += samplePreviewBuffer[i];
+  const bool hasLiveInput = appSettings.audioInputEnabled &&
+    audioInputManager.readLiveInput(samplePreviewBuffer, stereoSamples);
+  chipnomadRender(chipnomadState, floatBuffer, stereoSamples,
+    hasLiveInput ? samplePreviewBuffer : nullptr);
+  if (previewMode != PREVIEW_NONE) {
+    renderPreview(samplePreviewBuffer, stereoSamples);
+    for (int i = 0; i < stereoSamples * 2; ++i) floatBuffer[i] += samplePreviewBuffer[i];
+  }
 
 #ifdef CHOOCHOO_EXPERIMENTAL_MOD_LUCKY
   if (chipnomadGetPlaybackStatus(chipnomadState)->isPlaying)
     modLucky::service().stopFromAudio();
-  // Bypasses song track/master effects; applies only the existing master gain.
+  // Preview bypasses song effects but shares the final output limiter.
   modLucky::service().audio(floatBuffer, stereoSamples, chipnomadState->mixVolume);
 #endif
-  // Convert float to int16_t
-  for (int i = 0; i < stereoSamples * 2; i++) {
-    int sample = floatBuffer[i] * 32767;
-    if (sample > 32767) sample = 32767;
-    if (sample < -32768) sample = -32768;
-    buffer[i] = sample;
-  }
 
   // Audio input monitoring (Phase 2.4): route armed capture into the output
   // when enabled. No-op (single atomic load) when monitor is off.
-  audioInputManager.mixMonitor(buffer, stereoSamples);
+  audioInputManager.mixMonitor(floatBuffer, stereoSamples);
+  outputLimiter.process(floatBuffer, buffer, stereoSamples);
 
   const auto elapsedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
     std::chrono::steady_clock::now() - startedAt).count();
@@ -164,6 +167,7 @@ static int start(int sampleRate, int bufferSize) {
 #endif
   aSampleRate = sampleRate;
   aBufferSize = bufferSize;
+  outputLimiter.reset(sampleRate);
   cpuLoadPercent.store(0, std::memory_order_relaxed);
   memset(&samplePreview, 0, sizeof(samplePreview));
   samplePreviewVoice.init((float)sampleRate);
@@ -235,6 +239,7 @@ static int reconfigure(int sampleRate, int bufferSize) {
   samplePreviewBuffer = newPreviewBuffer;
   aSampleRate = sampleRate;
   aBufferSize = bufferSize;
+  outputLimiter.reset(sampleRate);
   cpuLoadPercent.store(0, std::memory_order_relaxed);
   if (audioSetup(audioCallback, sampleRate, bufferSize) == 0) {
     if (sampleRate != oldSampleRate && audioInputManager.reconfigureRate(sampleRate)) {
@@ -259,6 +264,7 @@ static int reconfigure(int sampleRate, int bufferSize) {
   samplePreviewBuffer = oldPreviewBuffer;
   aSampleRate = oldSampleRate;
   aBufferSize = oldBufferSize;
+  outputLimiter.reset(oldSampleRate);
   free(newFloatBuffer);
   free(newPreviewBuffer);
   if (audioSetup(audioCallback, oldSampleRate, oldBufferSize) == 0) {
@@ -283,7 +289,25 @@ static int restart(void) {
   if (!floatBuffer || !samplePreviewBuffer) return 1;
   audioPause(1);
   audioCleanup();
+  outputLimiter.reset(aSampleRate);
   if (audioSetup(audioCallback, aSampleRate, aBufferSize)) return 1;
+  audioPause(0);
+  return 0;
+}
+
+static int refreshDevices(void) {
+  if (!floatBuffer || !samplePreviewBuffer) return 1;
+  audioPause(1);
+  audioCleanup();
+  outputLimiter.reset(aSampleRate);
+  if (audioInputRefreshDevices()) return 1;
+  if (audioSetup(audioCallback, aSampleRate, aBufferSize)) {
+    if (!appSettings.audioOutputDeviceName[0]) return 1;
+    audioOutputSelect("");
+    if (audioSetup(audioCallback, aSampleRate, aBufferSize)) return 1;
+    appSettings.audioOutputDeviceName[0] = 0;
+    settingsSave();
+  }
   audioPause(0);
   return 0;
 }
@@ -298,7 +322,11 @@ static void replaceProject(Project* replacement) {
   projectFree(&chipnomadState->project);
   chipnomadState->project = *replacement;
   memset(replacement, 0, sizeof(*replacement));
-  chipnomadInitChips(chipnomadState, aSampleRate, NULL);
+  if (!appHasProject()) {
+    appActivateProject();
+  } else {
+    chipnomadInitChips(chipnomadState, aSampleRate, NULL);
+  }
   playbackStop(&chipnomadState->playbackState);
   resume();
 }
@@ -503,6 +531,7 @@ struct AudioManager audioManager = {
   .start = start,
   .reconfigure = reconfigure,
   .restart = restart,
+  .refreshDevices = refreshDevices,
   .pause = pause,
   .resume = resume,
   .replaceProject = replaceProject,

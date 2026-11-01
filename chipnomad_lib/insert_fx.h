@@ -23,6 +23,7 @@ enum InsertModule : uint8_t {
   // Experimental extension; migrate old personal Beads=14 songs before loading.
   insertBeads,
   insertFormant,
+  insertStereoWidth,
   insertModuleCount
 };
 enum class InsertMapping : uint8_t { linear, exponential, bipolar, discrete };

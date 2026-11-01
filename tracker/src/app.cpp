@@ -3,6 +3,7 @@
 #endif
 #include "soundbank_library.h"
 #include <string.h>
+#include <stdio.h>
 #include "corelib_gfx.h"
 #include "corelib_font.h"
 #include "corelib_file.h"
@@ -13,6 +14,7 @@
 #include "app.h"
 #include <cmath>
 #include "screens/screen_instrument.h"
+#include "startup_timing.h"
 #include "screens.h"
 #include "screens/selection_popup.h"
 #include "chipnomad_lib.h"
@@ -23,6 +25,7 @@
 #include "scope_display.h"
 #include "corelib_input.h"
 #include "corelib_keymap.h"
+#include "corelib_power.h"
 #include "screens/screen_quick_help.h"
 #include "screens/screen_instrument.h"
 #include "midi/midi_router.h"
@@ -72,10 +75,139 @@ void appModLuckyImported(void) { projectModified = 1; audioProjectDirty = 1; }
 static MidiCCMapping midiCCApplied[PROJECT_MAX_MIDI_CC_MAPPINGS];
 static uint8_t midiCCAppliedValue[PROJECT_MAX_MIDI_CC_MAPPINGS];
 static uint8_t midiCCAppliedValid[PROJECT_MAX_MIDI_CC_MAPPINGS];
+static uint64_t playbackCounterTicks;
+static uint64_t playbackCounterMicros;
+static uint64_t playbackCounterStartMicros;
+static uint64_t playbackCounterPreviousTicks;
+static bool playbackCounterWasPlaying;
+
+struct BatterySample { uint64_t time; int percent; };
+static BatterySample batterySamples[11];
+static int batterySampleCount;
+static int batteryEstimatedSeconds;
+static uint64_t batteryLastPoll;
+static bool batteryHasPoll;
+static PowerInfo batteryInfo;
+static const int batteryFallbackSeconds = 6 * 60 * 60;
+
+void appResetBatteryInfo(void) {
+  batterySampleCount = 0;
+  batteryEstimatedSeconds = -1;
+  batteryLastPoll = 0;
+  batteryHasPoll = false;
+  batteryInfo = {PowerState::unknown, -1, -1};
+}
+
+static void batteryAddSample(uint64_t now, int percent) {
+  const int previousPercent = batterySampleCount ? batterySamples[batterySampleCount - 1].percent : percent;
+  if (batterySampleCount == 11) {
+    memmove(batterySamples, batterySamples + 1, 10 * sizeof(batterySamples[0]));
+    batterySampleCount = 10;
+  }
+  batterySamples[batterySampleCount++] = {now, percent};
+  if (batterySampleCount < 2 || percent >= previousPercent) return;
+  const int drop = batterySamples[0].percent - percent;
+  const uint64_t elapsed = now - batterySamples[0].time;
+  if (drop < 1 || elapsed < 60) return;
+  const uint64_t raw = (uint64_t)percent * elapsed / (uint64_t)drop;
+  const int bounded = raw > 359999 ? 359999 : (int)raw;
+  batteryEstimatedSeconds = batteryEstimatedSeconds < 0 ? bounded :
+    (batteryEstimatedSeconds * 3 + bounded) / 4;
+}
+
+static void batteryPoll(void) {
+  const uint64_t now = powerNowSeconds();
+  if (batteryHasPoll && now >= batteryLastPoll && now - batteryLastPoll < 60) return;
+  const PowerInfo next = powerGetInfo();
+  const bool interrupted = batteryHasPoll && (now < batteryLastPoll || now - batteryLastPoll > 150);
+  const bool stateChanged = batteryHasPoll && next.state != batteryInfo.state;
+  const bool percentRose = batterySampleCount && next.percent > batterySamples[batterySampleCount - 1].percent;
+  if (interrupted || stateChanged || percentRose || next.state != PowerState::onBattery || next.percent < 0) {
+    batterySampleCount = 0;
+    batteryEstimatedSeconds = -1;
+  }
+  batteryInfo = next;
+  batteryLastPoll = now;
+  batteryHasPoll = true;
+  if (next.state == PowerState::onBattery && next.percent >= 0)
+    batteryAddSample(now, next.percent);
+}
+
+static void drawBatteryInfo(void) {
+  gfxSetFgColor(appSettings.colorScheme.textTitles);
+  gfxClearRect(34, 1, 6, 1);
+  if (!appSettings.batteryInfoMode) return;
+  batteryPoll();
+  char label[7] = "";
+  if (batteryInfo.state == PowerState::charging) snprintf(label, sizeof(label), "CHARGE");
+  else if (batteryInfo.state == PowerState::charged) snprintf(label, sizeof(label), "FULL");
+  else if (batteryInfo.state != PowerState::onBattery) return;
+  else if (appSettings.batteryInfoMode == 2) {
+    if (batteryInfo.percent < 0) return;
+    snprintf(label, sizeof(label), "%d%%", batteryInfo.percent);
+  } else {
+    int seconds = batteryInfo.seconds >= 0 ? batteryInfo.seconds : batteryEstimatedSeconds;
+    if (seconds < 0 && batteryInfo.percent >= 0)
+      seconds = batteryInfo.percent * batteryFallbackSeconds / 100;
+    if (seconds < 0) return;
+    const int minutes = (seconds + 59) / 60;
+    if (minutes < 60) snprintf(label, sizeof(label), "%dmin", minutes);
+    else if (minutes < 6000) snprintf(label, sizeof(label), "%dh%02d", minutes / 60, minutes % 60);
+    else snprintf(label, sizeof(label), "99h+");
+  }
+  char field[7] = "      ";
+  const size_t length = strlen(label);
+  memcpy(field + 6 - length, label, length);
+  gfxPrint(34, 1, field);
+}
+
+static void drawPlaybackCounter(const PlaybackStatus* status) {
+  if (status->isPlaying) {
+    if (!playbackCounterWasPlaying || status->midiClockTicks < playbackCounterPreviousTicks) {
+      playbackCounterStartMicros = status->playbackTickMicros;
+      playbackCounterMicros = 0;
+    }
+    playbackCounterTicks = status->midiClockTicks;
+    if (status->playbackTickMicros >= playbackCounterStartMicros)
+      playbackCounterMicros = status->playbackTickMicros - playbackCounterStartMicros;
+  } else if (playbackCounterWasPlaying && status->playbackTickMicros >= playbackCounterStartMicros) {
+    playbackCounterMicros = status->playbackTickMicros - playbackCounterStartMicros;
+  }
+  playbackCounterWasPlaying = status->isPlaying != 0;
+  playbackCounterPreviousTicks = status->midiClockTicks;
+
+  if (appSettings.playbackCounterMode == 2) {
+    gfxClearRect(34, 2, 6, 1);
+    return;
+  }
+
+  char label[7];
+  if (appSettings.playbackCounterMode == 0) {
+    const uint64_t ticksPerBar = (uint64_t)appSettings.playbackBarRows * appSettings.playbackBarTicks;
+    uint64_t bars = playbackCounterTicks / ticksPerBar;
+    unsigned quarter = playbackCounterTicks ?
+      (unsigned)((playbackCounterTicks % ticksPerBar) * 4 / ticksPerBar) + 1 : 0;
+    if (bars > 9999) { bars = 9999; quarter = 4; }
+    snprintf(label, sizeof(label), "%03llu:%u", (unsigned long long)bars, quarter);
+  } else {
+    uint64_t seconds = playbackCounterMicros / 1000000;
+    if (seconds > 59999) seconds = 59999;
+    snprintf(label, sizeof(label), "%02llu:%02llu",
+      (unsigned long long)(seconds / 60), (unsigned long long)(seconds % 60));
+  }
+  gfxSetFgColor(appSettings.colorScheme.textTitles);
+  gfxClearRect(34, 2, 6, 1);
+  gfxPrint(34, 2, label);
+}
 
 static bool monitorNeeded(void) {
-  return (currentScreen == &screenMixer && screenMixerGetPage() == 0) ||
-    screenScopeRows(currentScreen) != 0;
+  if ((currentScreen == &screenMixer && screenMixerGetPage() == 0) ||
+      (currentScreen == &screenInstrument && cInstrument >= 0 && cInstrument < PROJECT_MAX_INSTRUMENTS &&
+       chipnomadState->project.instruments[cInstrument].type == InstrumentType::AudioIn) ||
+      screenScopeRows(currentScreen) != 0) return true;
+  for (int track = 0; track < chipnomadState->project.tracksCount; ++track)
+    if (appSettings.trackVisuals[track].mode == TrackVisualMode::audio) return true;
+  return false;
 }
 static uint32_t midiCCAppliedSerial[PROJECT_MAX_MIDI_CC_MAPPINGS];
 // MIDI clock slave mode (Project screen "Clock source"): last-applied
@@ -102,7 +234,7 @@ static double wrapMidiClockPhaseTicks(double ticks) {
 // phase once per bar with a small bounded slew,
 // while avoiding jitter-driven retiming of delay/reverb on every F8 byte.
 static void updateMidiClockPhaseFollowing(void) {
-  if (appSettings.midiClockMode != 1) {
+  if (appSettings.clockSource != ClockSource::midiClock) {
     resetMidiClockPhaseFollowing();
     return;
   }
@@ -308,10 +440,12 @@ static int inputPlayback(int keys, int tapCount) {
       applyLoopRange();
     } else if (playbackLevel == ScreenPlaybackLevel::chain) {
       int startRow = range.enabled ? range.startChainRow : *pChainRow;
-      chipnomadQueuePlaybackStartChain(chipnomadState, *pSongTrack, *pSongRow, startRow, 1);
+
+        chipnomadQueuePlaybackStartChain(chipnomadState, *pSongTrack, *pSongRow, startRow, 1);
       applyLoopRange();
     } else if (playbackLevel == ScreenPlaybackLevel::phrase) {
-      chipnomadQueuePlaybackStartPhrase(chipnomadState, *pSongTrack, *pSongRow, *pChainRow, 1);
+
+        chipnomadQueuePlaybackStartPhrase(chipnomadState, *pSongTrack, *pSongRow, *pChainRow, 1);
       applyLoopRange();
     }
     return 1;
@@ -422,10 +556,66 @@ int appTapSequenceOpen(int button) {
   return tapButton == button && tapTimerCount > 0;
 }
 
+// Moves an autosave that failed to load to autosave.cct.unreadable (or
+// .unreadable-2, -3, ...) so later autosaves cannot overwrite it.
+static int keepAutosave(const char* suffix) {
+  char autosave[PATH_LENGTH + 1];
+  snprintf(autosave, sizeof(autosave), "%s", getAutosavePath());
+  char keepPath[PATH_LENGTH + 32];
+  for (int n = 1; n < 100; ++n) {
+    if (n == 1) snprintf(keepPath, sizeof(keepPath), "%s.%s", autosave, suffix);
+    else snprintf(keepPath, sizeof(keepPath), "%s.%s-%d", autosave, suffix, n);
+    FILE* existing = fopen(keepPath, "rb");
+    if (existing) {
+      fclose(existing);
+      continue;
+    }
+    return rename(autosave, keepPath) == 0;
+  }
+  return 0;
+}
+
+static bool projectActive = false;
+static bool unopenedAutosave = true;
+
+static int autosaveProject(void) {
+  if (!appHasProject()) return 0;
+  if (autosaveKept < 0) return 1; // The old autosave is still in place
+  // OPEN/NEW never parse the previous autosave. Preserve it before the first
+  // overwrite, including unreadable files that CONTINUE has not examined.
+  if (unopenedAutosave) {
+    FILE* previous = fopen(getAutosavePath(), "rb");
+    if (previous) {
+      fclose(previous);
+      if (!keepAutosave("previous")) {
+        screenMessage(MESSAGE_TIME_ERROR, "Cannot preserve previous autosave");
+        return 1;
+      }
+    }
+    unopenedAutosave = false;
+  }
+  const int result = projectSave(&chipnomadState->project, getAutosavePath());
+  if (result != 0)
+    screenMessage(MESSAGE_TIME_ERROR, "%s", projectFileError);
+  return result;
+}
+
 /**
-* @brief Initialize the application: setup audio system, load auto-saved project, show the first screen
+* @brief Prepare the title UI without loading a project or opening audio devices.
 */
 void appSetup(void) {
+  StartupTiming timing("app setup without project");
+  projectActive = false;
+  unopenedAutosave = true;
+  autosaveLoadFailed = 0;
+  autosaveKept = 0;
+  autosaveCounter = 0;
+  appResetBatteryInfo();
+  playbackCounterTicks = 0;
+  playbackCounterMicros = 0;
+  playbackCounterStartMicros = 0;
+  playbackCounterPreviousTicks = 0;
+  playbackCounterWasPlaying = false;
   // Registered before anything else touches MIDI: chipnomad_lib's engine
   // path (applyVoiceEvents/chipnomadMidiPanic) now goes through the router,
   // which does nothing until a backend is registered.
@@ -476,30 +666,56 @@ void appSetup(void) {
     return;
   }
 
-  // Restore autosave; a bundled Grieg demo is the first-launch fallback.
+  screensInitAll();
+  screenSetup(&screenTitle, 0);
+}
+
+int appHasProject(void) { return projectActive; }
+
+int appContinueProject(void) {
+  StartupTiming timing("continue including engine activation");
+  if (projectActive) return 0;
+  Project replacement;
+  projectInit(&replacement);
+  // Restore only after CONTINUE. Never autosave a placeholder from the title.
   int projectLoaded = 0;
   FILE* autosaveCheck = fopen(getAutosavePath(), "rb");
   int autosaveExists = autosaveCheck != NULL;
   if (autosaveCheck) fclose(autosaveCheck);
-  if (projectLoad(&chipnomadState->project, getAutosavePath()) == 0) {
+  if (projectLoad(&replacement, getAutosavePath()) == 0) {
     projectLoaded = 1;
   }
   // Only a genuine parse failure is worth warning about - no autosave yet
   // (first launch) is normal and falls through to the demo silently.
   autosaveLoadFailed = autosaveExists && !projectLoaded;
+  // Never autosave over a file that failed to load: set it aside first so
+  // the work in it can still be recovered.
+  if (autosaveLoadFailed) autosaveKept = keepAutosave("unreadable") ? 1 : -1;
+  if (autosaveLoadFailed) {
+    projectFree(&replacement);
+    return 1;
+  }
 #ifdef WEB_BUILD
   const char* defaultProject = "/projects/grieg-mountain-king-fm.cct";
 #else
   const char* defaultProject = "projects/grieg-mountain-king-fm.cct";
 #endif
-  if (!projectLoaded && projectLoad(&chipnomadState->project, defaultProject) == 0) {
+  if (!projectLoaded && projectLoad(&replacement, defaultProject) == 0) {
     projectLoaded = 1;
     extractFilenameWithoutExtension(defaultProject, appSettings.projectFilename, FILENAME_LENGTH + 1);
   }
-  if (!projectLoaded) projectInitAY(&chipnomadState->project);
-
-  // Initialize all screen states
+  if (!projectLoaded) projectInitAY(&replacement);
+  unopenedAutosave = false;
+  audioManager.replaceProject(&replacement);
   screensInitAll();
+  return 0;
+}
+
+void appActivateProject(void) {
+  StartupTiming timing("engine and audio/MIDI devices");
+  if (projectActive) return;
+  projectActive = true;
+  autosaveCounter = 0;
 
   playbackInit(&chipnomadState->playbackState, &chipnomadState->project);
 
@@ -511,41 +727,52 @@ void appSetup(void) {
   instrumentSQ80LoadBanks();
 #endif
   // Initialize audio system
-  chipnomadInitChips(chipnomadState, appSettings.audioSampleRate, NULL);
+  { StartupTiming engineTiming("synths and effects");
+    chipnomadInitChips(chipnomadState, appSettings.audioSampleRate, NULL);
+  }
   chipnomadSetQuality(chipnomadState, (ChipNomadQuality)appSettings.quality);
   chipnomadSetBraidsSettings(chipnomadState, appSettings.braidsBits,
     appSettings.braidsDrift, appSettings.braidsSignature,
     appSettings.braidsSignatureSeed);
-  audioManager.start(appSettings.audioSampleRate, appSettings.audioBufferSize);
-  audioManager.resume();
-
+  audioOutputSelect(appSettings.audioOutputDeviceName);
+  if (audioManager.start(appSettings.audioSampleRate, appSettings.audioBufferSize) &&
+      appSettings.audioOutputDeviceName[0]) {
+    audioOutputSelect("");
+    if (!audioManager.start(appSettings.audioSampleRate, appSettings.audioBufferSize)) {
+      appSettings.audioOutputDeviceName[0] = 0;
+      settingsSave();
+    }
+  }
   // Audio input: enumerate capture devices and re-arm the ones saved in
   // settings (Phase 4). Monitor state comes from settings too.
-  audioInputManager.reconfigureRate(appSettings.audioSampleRate);
-  audioInputManager.enumerate();
-  syncArmedDevicesFromSettings();
-  audioInputManager.setMonitor(appSettings.audioInputMonitor);
+  if (appSettings.audioInputEnabled) {
+    audioInputManager.reconfigureRate(appSettings.audioSampleRate);
+    audioInputManager.enumerate();
+    syncArmedDevicesFromSettings();
+  }
+  audioInputManager.setMonitor(appSettings.audioInputEnabled ? appSettings.audioInputMonitor : 0);
 
   int savedInputPort = findMidiPortByName(1, appSettings.midiInputDeviceName);
   if (savedInputPort >= 0 && midiRouterOpenInput(savedInputPort) == 0) appSettings.midiInputDevice = savedInputPort;
   int savedOutputPort = findMidiPortByName(0, appSettings.midiOutputDeviceName);
   if (savedOutputPort >= 0 && midiRouterOpenOutput(savedOutputPort) == 0) appSettings.midiOutputDevice = savedOutputPort;
   midiRouterSetChannelInstrumentMap(chipnomadState->midiRouter, appSettings.midiChannelInstrument);
+  midiRouterSetSyncOutput(chipnomadState->midiRouter, appSettings.midiSendClock, appSettings.midiSendTransport);
+  midiRouterSetOutputDelayMs(appSettings.midiOutputDelayMs);
   midiRouterSetClockMode(chipnomadState->midiRouter,
-    appSettings.midiClockMode == 1 ? MidiClockMode::slave : MidiClockMode::off);
+    appSettings.clockSource == ClockSource::midiClock ? MidiClockMode::slave : MidiClockMode::off);
 
-  screenSetup(&screenTitle, 0);
 }
 
 #ifdef WEB_BUILD
 extern "C" EMSCRIPTEN_KEEPALIVE int webSaveProject(const char* path) {
-  if (!chipnomadState || !path || !path[0]) return 1;
+  if (!appHasProject() || !chipnomadState || !path || !path[0]) return 1;
   return projectSave(&chipnomadState->project, path);
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int webSaveBrowserState() {
   if (!chipnomadState) return 1;
-  const int projectResult = projectSave(&chipnomadState->project, getAutosavePath());
+  const int projectResult = autosaveProject();
   const int settingsResult = settingsSave();
   return projectResult ? projectResult : settingsResult;
 }
@@ -555,6 +782,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int webSaveBrowserState() {
 * @brief Release all resources before closing the application
 */
 void appCleanup(void) {
+  projectActive = false;
   audioManager.stop();
   soundbankShutdown();
   // Explicitly flush and close MIDI I/O rather than relying on process exit:
@@ -591,6 +819,11 @@ void appDraw(void) {
   pianoDisplayDraw();
   waveformDisplayRefresh();
 
+  ScreenOverlayCoordinates sidebar;
+  const PlaybackStatus* playback = chipnomadGetPlaybackStatus(chipnomadState);
+  drawBatteryInfo();
+  drawPlaybackCounter(playback);
+
   // Tracks
   char digit[2] = "0";
   for (int c = 0; c < chipnomadState->project.tracksCount; c++) {
@@ -619,7 +852,7 @@ void appDraw(void) {
       gfxDrawBitmap(waveformBitmap, 36, 3 + c);
     }
 
-    uint8_t note = chipnomadGetPlaybackStatus(chipnomadState)->tracks[c].note.pitchFinal;
+    uint8_t note = playback->tracks[c].note.pitchFinal;
     const char* noteStr = noteName(&chipnomadState->project, note);
 
     // Use warning color if track warning is active
@@ -660,15 +893,19 @@ void appDraw(void) {
 // and re-enumerate capture, then reopen the output device. The helper box
 // shows an animated notice while the restart runs.
 static void handleAudioDeviceRemoved(int isCapture) {
+  if (!appHasProject()) return;
   (void)isCapture; // both capture loss and output loss get the same rebuild
   screenNotifyAudioRestart();
   audioInputManagerStopRecording();
   audioInputManager.disarmAll();
-  audioInputCleanup();
-  audioInputRefreshDevices();
-  audioInputManager.enumerate();
-  syncArmedDevicesFromSettings();
-  audioManager.restart();
+  if (!audioManager.refreshDevices || audioManager.refreshDevices()) {
+    screenMessage(MESSAGE_TIME_ERROR, "Audio refresh failed");
+    return;
+  }
+  if (appSettings.audioInputEnabled) {
+    audioInputManager.enumerate();
+    syncArmedDevicesFromSettings();
+  }
 }
 
 void appOnEvent(MainLoopEventData eventData) {
@@ -838,6 +1075,7 @@ void appOnEvent(MainLoopEventData eventData) {
                               eventData.data.axes[2], eventData.data.axes[3]);
     break;
   case MainLoopEvent::tick: {
+    if (chipnomadState && chipnomadState->sampleRate > 0) {
     soundbankPoll();
     int motionRecordChanged = 0;
     MotionRecordEvent motionRecordEvent;
@@ -969,10 +1207,11 @@ void appOnEvent(MainLoopEventData eventData) {
         }
       }
     }
+    }
     // Autosave
     if (++autosaveCounter >= AUTOSAVE_INTERVAL_FRAMES) {
       autosaveCounter = 0;
-      projectSave(&chipnomadState->project, getAutosavePath());
+      autosaveProject();
     }
 
     // Multi-tap timer handling
@@ -1006,24 +1245,24 @@ void appOnEvent(MainLoopEventData eventData) {
     break;
   case MainLoopEvent::exit:
     // Auto-save the current project and settings on exit
-    projectSave(&chipnomadState->project, getAutosavePath());
+    autosaveProject();
     settingsSave();
     break;
   case MainLoopEvent::sleep:
     // Pause audio when app goes to background
-    audioManager.pause();
-    if (chipnomadState) {
+    if (appHasProject()) audioManager.pause();
+    if (appHasProject() && chipnomadState) {
       // Stop playback to avoid state issues
       chipnomadQueuePlaybackStop(chipnomadState);
       // Auto-save project
-      projectSave(&chipnomadState->project, getAutosavePath());
+      autosaveProject();
     }
     // Save settings
     settingsSave();
     break;
   case MainLoopEvent::wake:
     // Resume audio when app comes back to foreground
-    audioManager.resume();
+    if (appHasProject()) audioManager.resume();
     break;
   case MainLoopEvent::fullRedraw:
     // Force full screen redraw

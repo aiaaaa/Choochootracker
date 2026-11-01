@@ -1,4 +1,5 @@
 #include "screen_instrument.h"
+#include "field_style.h"
 #include "corelib_gfx.h"
 #include "corelib/corelib_file.h"
 #include "file_browser.h"
@@ -10,9 +11,9 @@
 #include <string.h>
 
 static int sampleButtonDown;
-static constexpr int sourceValueX = 9;
-static constexpr int sourceValueWidth = 7;
-static constexpr int editLabelX = 17;
+static constexpr int sourceValueX = kColumnValueX[0];
+static constexpr int sourceValueWidth = kFieldNumberWidth;
+static constexpr int editLabelX = kColumnNameX[1];
 static constexpr int editLabelWidth = 8;
 static Bitmap* samplePreviewBitmap;
 static int samplePreviewWidth, samplePreviewHeight;
@@ -71,6 +72,10 @@ static void onSampleLoaded(const char* path) {
     // Region when the Sample Edit screen is entered.
     instrument->chip.sample.start = 0;
     instrument->chip.sample.end = 255;
+    // The loop wrap marker belongs to the old audio: a new file starts
+    // unlooped. Project reload is unaffected - the .cct loop start line is
+    // parsed before the WAV load and does not go through this path.
+    instrument->chip.sample.loopStart = 0;
     if (cueCount > 0 && sampleDecodeSliceMode(instrument->chip.sample.slice) == sliceModeOff) {
       // Cues seed an AUTO-mode sample with manual bounds: the sentinel
       // count matches the cue count and playback stays full-sample until
@@ -129,7 +134,7 @@ static void drawStatic(void) {
   gfxSetFgColor(appSettings.colorScheme.textTitles);
   gfxPrint(0,6,"Sample");
   gfxPrint(0,7,"SOURCE");
-  gfxSetFgColor(appSettings.colorScheme.textDefault);
+  gfxSetFgColor(appSettings.colorScheme.textLabel);
   gfxPrint(0,8,"Pitch"); gfxPrint(0,9,"Stretch");
   gfxPrint(0,10,"Loop"); gfxPrint(0,11,"Speed");
   instrumentCommonDrawVoicePostStatic(1);
@@ -146,7 +151,7 @@ static void drawCursor(int col, int row) {
     const int w = col == 0 ? sourceValueWidth : editLabelWidth;
     gfxCursor(x, 6, w);
   }
-  else gfxCursor(col ? 26 : sourceValueX,row+4,col?8:sourceValueWidth);
+  else gfxCursor(sourceValueX, row + 4, sourceValueWidth);
 }
 
 static const char* sampleFilename(const char* path) {
@@ -165,12 +170,20 @@ static void drawField(int col, int row, CellState state) {
   InstrumentSample* sample = &chipnomadState->project.instruments[cInstrument].chip.sample;
   if (instrumentCommonDrawVoicePostField(col, row, state, sample)) return;
   int stretchOn = sample->stretchMode != 0;
-  gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textValue : appSettings.colorScheme.textDefault);
+  // The selected field's label lights up with its value; Sample is a title.
+  static const char* const labels[] = {"Pitch", "Stretch", "Loop", "Speed"};
+  if (row == 3 && col == 0) {
+    gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textValue : appSettings.colorScheme.textTitles);
+    gfxPrint(0, 6, "Sample");
+  } else if (!col && row >= 4 && row <= 7) {
+    fieldDrawLabel(0, row + 4, labels[row - 4], state);
+  }
+  gfxSetFgColor(row == 5 || row == 6 ? fieldNameColor(state) : fieldValueColor(state));
   if (row == 3) {
     if (col == 0) gfxClearRect(sourceValueX, 6, sourceValueWidth, 1);
     else gfxClearRect(editLabelX, 6, editLabelWidth, 1);
   } else {
-    gfxClearRect(col?26:sourceValueX,row+4,col?8:sourceValueWidth,1);
+    gfxClearRect(sourceValueX, row + 4, sourceValueWidth, 1);
   }
   switch (row) {
     case 3: {
@@ -188,15 +201,24 @@ static void drawField(int col, int row, CellState state) {
     case 5:
       if (!col) gfxPrint(sourceValueX, 9, stretchLabels[sample->stretchMode <= 6 ? sample->stretchMode : 0]);
       break;
-    case 6: if(!col) { static const char* m[]={"Off","Loop","Ping"}; gfxPrint(sourceValueX,10,m[sample->loopMode<=2?sample->loopMode:0]); } break;
+    case 6: if(!col) { static const char* m[]={"Off","Loop","Loop X","Ping","Ping X"}; gfxPrint(sourceValueX,10,m[sample->loopMode<=4?sample->loopMode:0]); } break;
     case 7:
       if (!col) {
         // Speed is inert while Stretch drives the duration: dim it.
         if (stretchOn) gfxSetFgColor(appSettings.colorScheme.textEmpty);
-        gfxPrint(sourceValueX, 11, byteToHex(controlFromRange(sample->speedPercent, 500)));
+        const uint8_t speed = controlFromRange(sample->speedPercent, 500);
+        if (stretchOn) gfxPrint(sourceValueX, 11, byteToHex(speed));
+        else fieldDrawNumber(sourceValueX, 11, speed, state, -1.0f, false, instrumentLivePosition(liveSource1));
       }
       break;
   }
+}
+
+bool instrumentSampleLiveCell(int control, int* col, int* row) {
+  if (control != liveSource1) return false;  // Speed
+  *col = 0;
+  *row = 7;
+  return true;
 }
 
 static int onEdit(int col, int row, CellEditAction action) {
@@ -232,7 +254,7 @@ static int onEdit(int col, int row, CellEditAction action) {
       }
       return handled;
     }
-    case 6: handled=!col?edit8noLast(action,&sample->loopMode,1,0,2):0; break;
+    case 6: handled=!col?edit8noLast(action,&sample->loopMode,1,0,4):0; break;
     case 7:
       // Speed is inert while Stretch drives the duration.
       if (sample->stretchMode != 0) return 0;

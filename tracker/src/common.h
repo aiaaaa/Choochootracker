@@ -28,6 +28,9 @@ struct ColorScheme {
   int textEmpty;
   int textInfo;
   int textDefault;
+  int textLabel;    // names of settings, a little dimmer than their values
+  int textNames;    // values that are words (Off, Classic, LFO) rather than numbers
+  int valueBar;     // bars showing where a value sits in its range
   int textValue;
   int textTitles;
   int playMarkers;
@@ -54,6 +57,9 @@ struct KeyMapping {
 enum class StickLiveMode { hold, toggle, free };
 enum class TrackVisualMode : uint8_t { detailed, audio };
 struct TrackVisualSettings { TrackVisualMode mode = TrackVisualMode::detailed; };
+
+// Saved clock source; legacy midiClockMode settings remain readable.
+enum class ClockSource : int { internal = 0, midiClock = 1 };
 
 // Audio input recording source. -1 = none; 0..7 = bounce the captured
 // signal into that track's chain input; 100..115 = external MIDI instrument
@@ -87,6 +93,7 @@ struct AppSettings {
   int screenHeight;
   int audioSampleRate;
   int audioBufferSize;
+  char audioOutputDeviceName[AUDIO_DEVICE_NAME_LENGTH + 1];
   int aySampleDithering;
   int doubleTapFrames;
   int keyRepeatDelay;
@@ -101,6 +108,10 @@ struct AppSettings {
   int quickHelpReleaseSeen;
   int ayWavetableLfoView;
   int waveformRefreshHz;
+  uint8_t batteryInfoMode; // 0 = off, 1 = remaining time, 2 = percent
+  uint8_t playbackCounterMode; // 0 = bars, 1 = elapsed time, 2 = off
+  uint8_t playbackBarRows;
+  uint8_t playbackBarTicks;
   // Port indices are runtime-only (not saved): enumeration order isn't
   // stable across reboots/replugging. -1 = off. What IS saved is each
   // device's name (below); appSetup() resolves it back to a live index on
@@ -111,10 +122,10 @@ struct AppSettings {
   int midiOutputDevice;
   char midiInputDeviceName[MIDI_DEVICE_NAME_LENGTH + 1];
   char midiOutputDeviceName[MIDI_DEVICE_NAME_LENGTH + 1];
-  // Saved to settings.txt: 0 = Internal clock (project tempo), 1 = follow
-  // incoming MIDI clock (Project screen "Clock source" row). Applied to the
-  // router in appSetup() and changed live from the Project screen.
-  int midiClockMode;
+  ClockSource clockSource;
+  uint8_t midiSendClock;
+  uint8_t midiSendTransport;
+  uint8_t midiOutputDelayMs;
   // Saved to settings.txt: which instrument a MIDI-in note on a given
   // channel (0-15) plays during preview, e.g. channel 0 -> instrument 5.
   // -1 = channel not assigned (falls back to the currently selected
@@ -126,6 +137,7 @@ struct AppSettings {
   uint8_t hideTouchPadWithGamepad; // touch builds: hide the virtual pad while a gamepad is connected
   uint8_t touchHaptics; // Android touch controls: request the system haptic feedback
   uint8_t bootScreenNight; // 0 = original art; 1 = mellow night title
+  uint8_t cursorBrackets; // 0 = line under the field; 1 = corner brackets
   KeyMapping keyMapping;
   ColorScheme colorScheme;
   char themeName[THEME_NAME_LENGTH + 1];
@@ -149,6 +161,7 @@ struct AppSettings {
   int audioInputDeviceCount;
   // Armed capture devices as indices into audioInputDeviceNames, -1 = empty.
   int8_t audioInputArmed[AUDIO_INPUT_MAX_ARMED];
+  int audioInputEnabled; // hardware capture master switch; internal track routing is unaffected
   int audioInputMonitor; // 1 = route capture to output at -6 dB
   char recordingPath[PATH_LENGTH + 1]; // Last recording output folder
 };
@@ -172,6 +185,9 @@ extern int sampleLazyPlaybackActive;
 // title screen can warn instead of silently offering to "continue" into the
 // demo project it fell back to.
 extern int autosaveLoadFailed;
+// After a failed autosave load: 1 = the unreadable file was kept beside the
+// autosave, -1 = it could not be moved, so autosaving is paused this session.
+extern int autosaveKept;
 
 // Settings functions
 void initDefaultAppSettings(void);
@@ -180,6 +196,8 @@ int settingsLoad(void);
 int saveTheme(const char* path);
 int loadTheme(const char* path);
 void resetToDefaultColors(void);
+// Fills in colours a theme or settings file didn't have (left at -1).
+void colorSchemeFillMissing(ColorScheme* scheme);
 void initDefaultKeyMapping(void);
 void resetKeyMappingToDefaults(void);
 

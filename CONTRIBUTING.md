@@ -14,26 +14,33 @@ Please do not turn it into a conventional DAW. Features that need a mouse-first 
 
 - Feel free to visit on the Discord, discuss with other contributors or project owner.
 - Keep the change small and focused. One problem per pull request is ideal. 
-- Preserve the MIT license wherever possible. Do not copy code or assets with incompatible terms.
+- Preserve the MIT license. Do not copy code or assets with incompatible terms.
 - Add or update tests for behavior changes. Run `make -f Makefile.test -j4` from `tracker` for engine or playback changes.
 - Update `docs/USER_MANUAL.md` when a user-facing behavior changes.
 - When changing the user manual, use the `choochootracker-user-manual` skill so it stays clear and useful to musicians.
 - Explain what changed, how you tested it, and any limitations in the pull request description.
 - Test your changes on real hardware. Windows is good, Portmaster/Android are better. Try to break your own code in controlled environment before users do it in the wild.
+- Please exclude AI "docs" and other non necessary files from your PR unless you know exactly what you are doing.
 
 ## Working with agents
 
+### General considerations
+
 If an agent wrote some or all of a change, that is fine. Review the result before submitting it, keep the diff narrow, and include the same tests and context you would for handwritten code. A clear pull request is more useful than a claim about who wrote it. Do not include agent generated doc such as project architecture, etc. We already have it. Keep your agents.md to yourself.
 
-Thorough human testing is strongly encouraged. Hunt for edge cases, do stupid things. If it breaks, it's probably not ready for PR.
+Check your DSP for optimisation: no unecessary preallocations, prefer LUTs or approximations to compute hungry functions like tanhf, prefer lazy updates. When in doubt, compile two versions and benchmark thm.
 
-## Getting started
+Thorough human testing is strongly encouraged. Hunt for edge cases, do stupid things. If it breaks, it's probably not ready for PR. We strongly recommend you actually make music with your contributions before you send them.
 
-The personal build does not use Ableton Link or Asio submodules. Clone normally; do not fetch those SDKs for this target.
+### Designing sound engines with agents
 
-Open an issue if you want to discuss a larger idea before writing code. For a small fix, a pull request with a short description is usually enough.
+AI Agents can come up with very interesting synth algos if you guide then into what you want. Not everything has to be pulled from a Github project. You can use tutorials, research papers, VCV patches, etc. as a prompt complement.
 
-Thank you for helping keep ChooChooTracker focused, playable, and fun.
+Bogie, Sintered and MME algos are all AI designs. Phaser/flanger/chorus and Destruction are also AI designs.
+
+Sometimes its simpler to have the AI design something than reusing a FOSS project.
+
+When using an agent, I found I had more interesting results if I ask for the agent to have the synth/effect parameters extend WAY beyond what is normal in music production. I don't know why, maybe agents will tend to think we only use the values they read in synth tutorials? anyway, here is a useful prompt "0% to half is normal range. above 50% and up to 100%, its extended range. Parameter can have extreme impact in this range. Extended range good for experiments and interesting sound design"
 
 ## Note on designing instruments
 
@@ -54,6 +61,20 @@ A parameter can work differently accross its range, or exhibit different behavio
 
 You are designing a music interface, it must be intuitive and incite discovery.
 
-AI Agents can come up with very interesting synth algos.
-Not everything has to be pulled from a Github project.
-Bogie, Sintered and MME algos are all AI designs.
+## Note on designing effects
+
+Read above note on synth, a lot of it translates.
+
+Effects are insert/masters, or sends. Reverb and delay are sends, the others are insert/masters.
+
+Effects have 8 parameters, fixed. Don't add new lane FXs for your effect, reuse the existing ones. 
+
+## Getting started
+
+The personal build does not use Ableton Link or Asio submodules. Clone normally; do not fetch those SDKs for this target.
+
+Open an issue if you want to discuss a larger idea before writing code. For a small fix, a pull request with a short description is usually enough.
+
+Thank you for helping keep ChooChooTracker focused, playable, and fun.
+
+

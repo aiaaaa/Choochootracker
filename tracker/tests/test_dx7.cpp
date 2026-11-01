@@ -6,11 +6,32 @@
 #include "synth/dx7_voice.h"
 #include "chipnomad_lib.h"
 #include "pitch_table_utils.h"
+#include "project_utils.h"
 #include <vector>
 #include <memory>
 #include <cstring>
 #include <cmath>
 #include <cstdio>
+
+TEST_CASE("Native previews are prepared on demand and survive sample-rate changes") {
+  auto* state = chipnomadCreate();
+  REQUIRE(state);
+  CHECK(state->sampleRate == 0);
+  projectInitAY(&state->project);
+  chipnomadInitChips(state, 48000, nullptr);
+  CHECK(state->nativePreviewReady == 0);
+  InstrumentDX7 patch{};
+  initDX7Patch(&patch);
+  REQUIRE(chipnomadQueueDX7Preview(state, 0, &patch));
+  CHECK(state->nativePreviewReady == 16);
+  chipnomadInitChips(state, 44100, nullptr);
+  CHECK(state->nativePreviewReady == 16);
+  REQUIRE(chipnomadQueueDX7Preview(state, 0, &patch));
+  std::vector<float> audio(2048);
+  REQUIRE(chipnomadRender(state, audio.data(), 1024));
+  for (float sample : audio) CHECK(std::isfinite(sample));
+  chipnomadDestroy(state);
+}
 
 TEST_CASE("DX7 bounded voices preserve roots and prefer released or quiet notes") {
   auto storage = std::make_unique<DX7Part[]>(8);
@@ -125,7 +146,7 @@ TEST_CASE("DX7 native files own full patch and wrapper without bank") {
   REQUIRE(instrumentSave(a.get(),"test_dx7.cni",7)==0);REQUIRE(instrumentLoad(b.get(),"test_dx7.cni",9)==0);CHECK(memcmp(&p,&b->instruments[9].chip.dx7,sizeof(p))==0);
   std::remove("test_dx7.cni");REQUIRE(projectSave(a.get(),"test_dx7.cct")==0);REQUIRE(projectLoad(b.get(),"test_dx7.cct")==0);CHECK(memcmp(&p,&b->instruments[7].chip.dx7,sizeof(p))==0);
   DX7Part x,y;x.init(48000);y.init(48000);x.voices[0].configure(&p,6423,1);y.voices[0].configure(&b->instruments[7].chip.dx7,6423,1);x.voices[0].noteOn();y.voices[0].noteOn();std::vector<float> v(4096),w(4096);x.render(v.data(),v.size());y.render(w.data(),w.size());CHECK(v==w);
-  CHECK(sizeof(InstrumentDX7)<=512); /* Six-operator live values; overall Instrument size stays unchanged. */CHECK(sizeof(Instrument)==1208) /* merged: our InstrumentSample (autoSensitivity + 64 sliceBounds) grows the union; includes upstream sample stretch/speed fields */;CHECK(int(InstrumentType::DX7)==24);
+  CHECK(sizeof(InstrumentDX7)<=512); CHECK(sizeof(Instrument)==1224); CHECK(int(InstrumentType::DX7)==24);
   std::remove("test_dx7.cct");projectFree(a.get());projectFree(b.get());
 }
 TEST_CASE("DX7 audition owns its patch and never mutates project") {

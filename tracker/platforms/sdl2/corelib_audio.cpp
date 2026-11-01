@@ -2,6 +2,10 @@
 #include <SDL2/SDL.h>
 #include <stdio.h>
 #include <cstring>
+#ifdef MIYOOPORTS_BUILD
+#include <cmath>
+#include <cstdlib>
+#endif
 #ifdef PORTMASTER_BUILD
 #include <cstdlib>
 #include <string>
@@ -11,6 +15,20 @@
 static AudioCallback* webAudioCallback = nullptr;
 static int webSampleRate, webBufferSize;
 #endif
+static SDL_AudioDeviceID selectedOutputDevice = 0;
+static char selectedOutputName[128] = {};
+
+int audioOutputDeviceCount(void) { return SDL_GetNumAudioDevices(SDL_FALSE); }
+int audioOutputDeviceName(int index, char* buffer, int bufferSize) {
+  if (!buffer || bufferSize <= 0) return 1;
+  const char* name = SDL_GetAudioDeviceName(index, SDL_FALSE);
+  if (!name) { buffer[0] = 0; return 1; }
+  SDL_strlcpy(buffer, name, (size_t)bufferSize);
+  return 0;
+}
+void audioOutputSelect(const char* name) {
+  SDL_strlcpy(selectedOutputName, name ? name : "", sizeof(selectedOutputName));
+}
 #ifdef ANDROID_BUILD
 #include "../android/audio_diagnostics.h"
 #include <jni.h>
@@ -104,10 +122,45 @@ int audioSetup(AudioCallback* audioCallback, int sampleRate, int bufferSize) {
   spec.callback = sdlAudioCallback;
   spec.userdata = (void *)audioCallback;
 
-  if (SDL_OpenAudio(&spec, NULL) < 0) {
-    fprintf(stderr, "Failed to open audio: %s\n", SDL_GetError());
+  int opened;
+  if (selectedOutputName[0]) {
+    selectedOutputDevice = SDL_OpenAudioDevice(selectedOutputName, SDL_FALSE, &spec, NULL, 0);
+    opened = selectedOutputDevice ? 0 : -1;
+  } else {
+    selectedOutputDevice = 0;
+    opened = SDL_OpenAudio(&spec, NULL);
+  }
+#ifdef PORTMASTER_BUILD
+  const char* fallback = SDL_getenv("CCT_AUDIODEV_FALLBACK");
+  if (opened < 0 && !selectedOutputName[0] && fallback && *fallback) {
+    fprintf(stderr, "Default audio unavailable (%s); retrying %s\n", SDL_GetError(), fallback);
+    if (SDL_setenv("AUDIODEV", fallback, 1) == 0)
+      opened = SDL_OpenAudio(&spec, NULL);
+  }
+#endif
+  if (opened < 0) {
+    fprintf(stderr, "Failed to open audio (%s): %s\n",
+            selectedOutputName[0] ? selectedOutputName : "Default", SDL_GetError());
     return 1;
   }
+#ifdef MIYOOPORTS_BUILD
+  // The mmiyoo driver can reset hardware gain when it opens after Onion's
+  // audio server stops. Restore the level captured by launch.sh.
+  const char* savedVolume = SDL_getenv("CCT_MIYOO_VOLUME_DB");
+  if (savedVolume && *savedVolume) {
+    char* end = nullptr;
+    const float db = strtof(savedVolume, &end);
+    if (end != savedVolume && *end == '\0' && std::isfinite(db) && db >= -96.0f && db <= 12.0f) {
+      for (int channel = 0; channel < 2; ++channel) {
+        FILE* control = fopen("/proc/mi_modules/mi_ao/mi_ao0", "w");
+        if (!control) break;
+        fprintf(control, "set_ao_volume %d %.2fdB\n", channel, db);
+        fclose(control);
+      }
+      SDL_setenv("CCT_MIYOO_VOLUME_DB", "", 1);
+    }
+  }
+#endif
 #ifdef WEB_BUILD
   webAudioCallback = audioCallback;
   webSampleRate = sampleRate;
@@ -132,16 +185,18 @@ void audioPause(int isPaused) {
 #ifdef ANDROID_BUILD
   // Reset only while SDL holds the callback paused, so intentional pauses do
   // not appear as scheduling gaps and the callback owns its timing state.
-  if (!isPaused && SDL_GetAudioStatus() == SDL_AUDIO_PAUSED) previousCallback = 0;
+  if (!isPaused && (selectedOutputDevice ? SDL_GetAudioDeviceStatus(selectedOutputDevice) : SDL_GetAudioStatus()) == SDL_AUDIO_PAUSED) previousCallback = 0;
 #endif
-  SDL_PauseAudio(isPaused);
+  if (selectedOutputDevice) SDL_PauseAudioDevice(selectedOutputDevice, isPaused);
+  else SDL_PauseAudio(isPaused);
 }
 
-void audioLock(void) { SDL_LockAudio(); }
-void audioUnlock(void) { SDL_UnlockAudio(); }
+void audioLock(void) { if (selectedOutputDevice) SDL_LockAudioDevice(selectedOutputDevice); else SDL_LockAudio(); }
+void audioUnlock(void) { if (selectedOutputDevice) SDL_UnlockAudioDevice(selectedOutputDevice); else SDL_UnlockAudio(); }
 
 void audioCleanup(void) {
-  SDL_CloseAudio();
+  if (selectedOutputDevice) { SDL_CloseAudioDevice(selectedOutputDevice); selectedOutputDevice = 0; }
+  else SDL_CloseAudio();
 #ifdef ANDROID_BUILD
   if (diagnosticThread) {
     SDL_AtomicSet(&diagnosticStop, 1);
@@ -322,8 +377,8 @@ int audioInputSetup(AudioCaptureCallback* callback, int sampleRate,
 
 int audioInputRefreshDevices(void) {
   // SDL caches the device list until the audio subsystem re-initializes.
-  // Re-init it so hot-plugged USB interfaces show up. Capture devices must be
-  // closed first (the caller disarms before calling this).
+  // Re-init it so hot-plugged USB interfaces show up. The caller closes both
+  // capture and output streams before calling this.
   if (captureDevice) return 1;
   SDL_QuitSubSystem(SDL_INIT_AUDIO);
   if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) return 1;

@@ -208,6 +208,7 @@ public final class ChooChooTrackerActivity extends SDLActivity {
     }
 
     @Override protected String[] getArguments() {
+        nativeSetenv("TMPDIR", getCacheDir().getAbsolutePath());
         // OpenSL ES's fast output underruns on Pixel 7a even with a cheap sine
         // callback. Prefer SDL's buffered AAudio path; retain older-device fallback.
         nativeSetenv("SDL_AUDIODRIVER", "aaudio,openslES");
@@ -1014,9 +1015,13 @@ public final class ChooChooTrackerActivity extends SDLActivity {
         if (requestCode == CREATE_DOCUMENT) {
             try (InputStream input = openWorkspaceFile(exportPath);
                  java.io.OutputStream output = getContentResolver().openOutputStream(data.getData())) {
+                if (output == null) throw new IOException("Cannot open export destination");
                 byte[] buffer = new byte[32768];
-                for (int read; output != null && (read = input.read(buffer)) != -1;) output.write(buffer, 0, read);
-            } catch (Exception ignored) { }
+                for (int read; (read = input.read(buffer)) != -1;) output.write(buffer, 0, read);
+            } catch (Exception error) {
+                android.widget.Toast.makeText(this, "Export failed. Check folder access and free space.",
+                    android.widget.Toast.LENGTH_LONG).show();
+            }
             return;
         }
         if (requestCode != OPEN_DOCUMENT) return;
@@ -1029,16 +1034,23 @@ public final class ChooChooTrackerActivity extends SDLActivity {
             }
         } catch (Exception ignored) { }
         name = name.replaceAll("[^A-Za-z0-9._ -]", "_");
-        String expectedExtension = "samples".equals(importDirectory) ? ".wav" : ".cct";
-        if (!name.toLowerCase(Locale.ROOT).endsWith(expectedExtension)) {
-            android.widget.Toast.makeText(this, "Choose a " + expectedExtension + " file", android.widget.Toast.LENGTH_SHORT).show();
+        // Projects can also be Furnace modules, which Load converts.
+        String lowerName = name.toLowerCase(Locale.ROOT);
+        boolean samples = "samples".equals(importDirectory);
+        if (!(samples ? lowerName.endsWith(".wav") : lowerName.endsWith(".cct") || lowerName.endsWith(".fur"))) {
+            android.widget.Toast.makeText(this, samples ? "Choose a .wav file" : "Choose a .cct or .fur file",
+                android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
         try (InputStream input = getContentResolver().openInputStream(uri);
              java.io.OutputStream output = createWorkspaceFile(importDirectory, name)) {
+            if (input == null) throw new IOException("Cannot open import source");
             byte[] buffer = new byte[32768];
-            for (int read; input != null && (read = input.read(buffer)) != -1;) output.write(buffer, 0, read);
-        } catch (Exception ignored) { }
+            for (int read; (read = input.read(buffer)) != -1;) output.write(buffer, 0, read);
+        } catch (Exception error) {
+            android.widget.Toast.makeText(this, "Import failed. Check file access and free space.",
+                android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     // Audio input recording (opt-in): SDL2's capture backend needs the

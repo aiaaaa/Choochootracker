@@ -73,6 +73,7 @@ static void field(int col, int row, CellState) {
       insertDescribe(decoded, sizeof(decoded), c.module, p, c.values[p]);
       snprintf(label, sizeof(label), "VOW %.3s", decoded);
     }
+    gfxSetFgColor(appSettings.colorScheme.textLabel);
     gfxPrintf(x, y(row), "%d %-8s", p + 1, label);
     gfxSetFgColor(appSettings.colorScheme.textValue);
     gfxPrintf(x + 12, y(row), "%02X", c.values[p]);
@@ -174,6 +175,7 @@ static const SelectionItem modulation[] = {
 static const SelectionItem spatial[] = {
   {"Rotary", insertRotary, nullptr, 0, nullptr},
   {"Doubler", insertDoubler, nullptr, 0, nullptr},
+  {"Stereo Width", insertStereoWidth, nullptr, 0, nullptr},
 };
 static const SelectionItem texture[] = {
   {"Beads", insertBeads, nullptr, 0, nullptr},

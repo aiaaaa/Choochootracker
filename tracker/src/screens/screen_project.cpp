@@ -1,3 +1,4 @@
+#include "field_style.h"
 #include "screen_project.h"
 #include "common.h"
 #include "corelib/corelib_file.h"
@@ -16,13 +17,25 @@
 #include "import/import_lsdj.h"
 #include "selection_popup.h"
 #include <memory>
+#include "import/import_fur.h"
+#include "screens/screen_fur_channels.h"
 #include "string_utils.h"
 #include "midi/midi_router.h"
 #include <string.h>
 #include <strings.h>
 
+#include <initializer_list>
+
 #ifdef WEB_BUILD
 #include <emscripten/emscripten.h>
+#endif
+
+// Furnace modules are imported on desktop and Android only.
+#if defined(DESKTOP_BUILD) || defined(ANDROID_BUILD)
+#define PROJECT_IMPORT_FUR
+#define PROJECT_LOAD_EXTENSIONS ".cct,.vt2,.mid,.midi,.m8s,.lsdsng,.sav,.fur"
+#else
+#define PROJECT_LOAD_EXTENSIONS ".cct,.vt2,.mid,.midi,.m8s,.lsdsng,.sav"
 #endif
 
 static int isCharEdit = 0;
@@ -35,7 +48,7 @@ static int editingStringLength = 0;
 // with a fractional tempo (e.g. 59 Hz = 147.5 BPM) display rounded and snap
 // to a whole BPM on the first tempo edit; untouched projects save unchanged.
 static uint16_t bpmValue = 125;
-// Mirror of appSettings.midiClockMode for the Clock source row.
+// Clock source row: 0 = Internal, 1 = MIDI Clock.
 static uint8_t clockSourceMirror = 0;
 
 // Whole-BPM range: tickRate 1-200 Hz maps to 2.5-500 BPM, so whole numbers
@@ -45,6 +58,17 @@ static uint8_t clockSourceMirror = 0;
 #define BPM_DEFAULT (125) // the old 50 Hz default
 
 static int pendingSavSlot = -1;
+#ifdef PROJECT_IMPORT_FUR
+// A Furnace module with more than 8 channels playing notes asks which ones to
+// keep: projectLoadFromPath shows the picker and returns PROJECT_LOAD_PENDING,
+// the picker's callback then loads again with the choice in pendingFur*.
+#define PROJECT_LOAD_PENDING (2)
+static char furPickPath[2048];
+static int pendingFurCount = 0;
+static int pendingFurChannels[PROJECT_MAX_TRACKS];
+static void onFurChannelsPicked(const int* channels, int count);
+static void onFurPickCancelled(void);
+#endif
 
 int projectLoadFromPath(const char* path) {
   if (!path) {
@@ -66,6 +90,9 @@ int projectLoadFromPath(const char* path) {
   // Check file extension to determine loader
   const char* ext = path ? strrchr(path, '.') : nullptr;
   int loadResult = -1;
+#ifdef PROJECT_IMPORT_FUR
+  int furImported = 0;
+#endif
   auto replacement = std::make_unique<Project>();
   projectInitAY(replacement.get());
 
@@ -90,6 +117,24 @@ int projectLoadFromPath(const char* path) {
         snprintf(projectFileError, 40, "Pick a song in the .sav list");
         loadResult = 1;
       }
+#ifdef PROJECT_IMPORT_FUR
+    } else if (strcasecmp(ext, ".fur") == 0) {
+      // Import a Furnace module; its samples are written to the sample folder
+      if (pendingFurCount == 0) {
+        static FurChannelInfo channels[256];
+        int channelCount = 0;
+        if (furListChannels(path, 0, channels, 256, &channelCount) == 0 && channelCount > PROJECT_MAX_TRACKS) {
+          snprintf(furPickPath, sizeof(furPickPath), "%s", path);
+          furChannelsPick(channels, channelCount, onFurChannelsPicked, onFurPickCancelled);
+          screenSetup(&screenFurChannels, 0);
+          loadResult = PROJECT_LOAD_PENDING;
+        }
+      }
+      if (loadResult != PROJECT_LOAD_PENDING) {
+        loadResult = projectLoadFurChannels(replacement.get(), path, appSettings.samplePath, pendingFurChannels, pendingFurCount, 0);
+        furImported = 1;
+      }
+#endif
     } else if (strcasecmp(ext, ".cct") == 0) {
       // Load ChooChooTracker native format
       loadResult = projectLoad(replacement.get(), path);
@@ -123,6 +168,19 @@ int projectLoadFromPath(const char* path) {
     for (int i = 0; i < PROJECT_MAX_TRACKS; i++) {
       chipnomadQueuePlaybackClearTrackFX(chipnomadState, i);
     }
+#ifdef PROJECT_IMPORT_FUR
+    if (furImported) {
+      // Tell how much of the module could not be converted
+      const char* notes = projectLoadFurWarnings();
+      int count = 0;
+      for (const char* c = notes; *c; c++) if (*c == '\n') count++;
+      if (notes[0]) screenMessage(MESSAGE_TIME, "Furnace import: %d conversion notes", count + 1);
+    }
+#endif
+#ifdef PROJECT_IMPORT_FUR
+  } else if (loadResult == PROJECT_LOAD_PENDING) {
+    projectFree(replacement.get());   // the picker is on screen; its callback loads again
+#endif
   } else {
     projectFree(replacement.get());
     screenMessage(MESSAGE_TIME_ERROR, "%s", projectFileError);
@@ -172,11 +230,32 @@ static void onProjectLoaded(const char* path) {
     if (!openLsdjSave(path)) screenSetup(projectReturnScreen, 0);
     return;
   }
-  if (projectLoadFromPath(path) == 0 && projectReturnScreen == &screenTitle)
+  int result = projectLoadFromPath(path);
+#ifdef PROJECT_IMPORT_FUR
+  if (result == PROJECT_LOAD_PENDING) return;   // the Furnace channel picker is showing
+#endif
+  if (result == 0 && projectReturnScreen == &screenTitle)
     screenSetup(&screenSong, 0);
   else
     screenSetup(projectReturnScreen, 0);
 }
+
+#ifdef PROJECT_IMPORT_FUR
+static void onFurChannelsPicked(const int* channels, int count) {
+  pendingFurCount = count < PROJECT_MAX_TRACKS ? count : PROJECT_MAX_TRACKS;
+  for (int i = 0; i < pendingFurCount; i++) pendingFurChannels[i] = channels[i];
+  int result = projectLoadFromPath(furPickPath);
+  pendingFurCount = 0;
+  if (result == 0 && projectReturnScreen == &screenTitle)
+    screenSetup(&screenSong, 0);
+  else
+    screenSetup(projectReturnScreen, 0);
+}
+
+static void onFurPickCancelled(void) {
+  screenSetup(projectReturnScreen, 0);
+}
+#endif
 
 #ifdef WEB_BUILD
 extern "C" EMSCRIPTEN_KEEPALIVE int webLoadProject(const char* path) {
@@ -202,21 +281,23 @@ static void onProjectSaved(const char* folderPath) {
     // to match the name the project was just saved with
     exportSyncFolderWithProjectName();
     settingsSave();
+  } else {
+    screenMessage(MESSAGE_TIME_ERROR, "%s", projectFileError);
   }
   screenSetup(&screenProject, 0);
 }
 
 
 static void doLoadProject(void) {
-  fileBrowserSetup("LOAD PROJECT", ".cct,.vt2,.mid,.midi,.m8s,.lsdsng,.sav", appSettings.projectPath,
+  fileBrowserSetup("LOAD PROJECT", PROJECT_LOAD_EXTENSIONS, appSettings.projectPath,
     onProjectLoaded, onProjectCancelled);
   screenSetup(&screenFileBrowser, 0);
 }
 
 static void doNewProject(void) {
-  Project replacement;
-  projectInitAY(&replacement);
-  audioManager.replaceProject(&replacement);
+  auto replacement = std::make_unique<Project>();
+  projectInitAY(replacement.get());
+  audioManager.replaceProject(replacement.get());
   projectModified = 0;
   appSettings.projectFilename[0] = 0;
   exportResetFolderTracking();
@@ -232,7 +313,7 @@ void projectOpenFromScreen(const AppScreen* returnScreen) {
 
 void projectOpenFromScreenAtPath(const AppScreen* returnScreen, const char* path) {
   projectReturnScreen = returnScreen ? returnScreen : &screenProject;
-  fileBrowserSetup("LOAD PROJECT", ".cct,.vt2,.mid,.midi,.m8s,.lsdsng,.sav", path,
+  fileBrowserSetup("LOAD PROJECT", PROJECT_LOAD_EXTENSIONS, path,
     onProjectLoaded, onProjectCancelled);
   screenSetup(&screenFileBrowser, 0);
 }
@@ -266,7 +347,7 @@ static void setup(int input) {
   if (bpm < BPM_MIN) bpm = BPM_MIN;
   if (bpm > BPM_MAX) bpm = BPM_MAX;
   bpmValue = (uint16_t)bpm;
-  clockSourceMirror = appSettings.midiClockMode ? 1 : 0;
+  clockSourceMirror = appSettings.clockSource == ClockSource::midiClock ? 1 : 0;
 }
 
 static void fullRedraw(void) {
@@ -281,16 +362,12 @@ static int liveClockBpm(void) {
 }
 
 static void draw(void) {
-  // While slaved to MIDI clock the tempo field shows the live followed
-  // tempo; fullRedraw only runs on navigation/edit, so refresh the field
-  // here every frame. The cursor overlay is redrawn by the framework after
-  // draw() (see screenDraw), so clearing the field area here is safe.
-  if (clockSourceMirror) {
-    ScreenOverlayCoordinates overlay;
-    const ColorScheme cs = appSettings.colorScheme;
-    gfxSetFgColor(cs.textInfo);
-    gfxClearRect(13, 11, 27, 1);
-    gfxPrintf(13, 11, "%u BPM", liveClockBpm());
+  if (!clockSourceMirror) return;
+  ScreenData* screen = projectScreen();
+  for (int row : {5, 7}) {
+    const bool focused = screen->cursorRow == row;
+    projectCommonDrawField(0, row, focused ? CellState::focus : CellState::normal);
+    if (focused) screen->drawCursor(screen->cursorCol, row);
   }
 }
 
@@ -310,9 +387,9 @@ int projectCommonColumnCount(int row) {
   } else if (row == 4) {
     return 1; // Linear pitch
   } else if (row == 5) {
-    return 1; // Clock source
+    return 1; // Tempo
   } else if (row == 6) {
-    return 1; // Tempo (BPM)
+    return 1; // Sync in
   }
   return 1; // Default value
 }
@@ -327,13 +404,15 @@ void projectCommonDrawStatic(void) {
   gfxPrint(8, 0, appTitle);
   gfxPrintf(0, 1, "v%s (%s)", appVersion, appBuild);
 
+  gfxSetFgColor(cs.textLabel);
   gfxPrint(0, 5, "File");
   gfxPrint(0, 6, "Title");
   gfxPrint(0, 7, "Author");
 
   gfxPrint(0, 9, "Linear pitch");
-  gfxPrint(0, 10, "Clock source");
-  gfxPrint(0, 11, "Tempo");
+  gfxPrint(0, 10, "Tempo");
+  gfxPrint(0, 11, "Sync");
+  gfxPrint(0, 12, "Sync out");
 }
 
 void projectCommonDrawCursor(int col, int row) {
@@ -355,12 +434,10 @@ void projectCommonDrawCursor(int col, int row) {
   } else if (row == 4) {
     // Linear pitch
     gfxCursor(13, 9, 3);
-  } else if (row == 5) {
-    // Clock source ("Internal" / "Midi Clock")
-    gfxCursor(13, 10, 10);
-  } else if (row == 6) {
-    // Tempo ("500.0 BPM")
-    gfxCursor(13, 11, 8);
+  } else if (row >= 5 && row <= 7) {
+    static const int y[] = {10, 11, 12};
+    const int width = row == 5 ? 3 : 4;
+    gfxCursor(13, y[row - 5], width);
   }
 }
 
@@ -385,28 +462,29 @@ void projectCommonDrawField(int col, int row, CellState state) {
     gfxPrintf(7, 5, "%s", appSettings.projectFilename);
   } else if (row == 2) {
     // Title
-    gfxClearRect(7, 6, PROJECT_TITLE_LENGTH, 1);
-    gfxPrintf(7, 6, "%s", chipnomadState->project.title);
+    fieldDrawText(7, 6, chipnomadState->project.title, PROJECT_TITLE_LENGTH, state);
   } else if (row == 3) {
     // Author
-    gfxClearRect(7, 7, PROJECT_TITLE_LENGTH, 1);
-    gfxPrintf(7, 7, "%s", chipnomadState->project.author);
+    fieldDrawText(7, 7, chipnomadState->project.author, PROJECT_TITLE_LENGTH, state);
   } else if (row == 4) {
     // Linear pitch
     gfxPrint(13, 9, chipnomadState->project.linearPitch ? "ON " : "OFF");
-  } else if (row == 5) {
-    // Clock source
-    gfxClearRect(13, 10, 10, 1);
-    gfxPrint(13, 10, clockSourceMirror ? "Midi Clock" : "Internal");
-  } else if (row == 6) {
-    // Tempo in BPM (greyed while slaved to MIDI clock - it's read-only
-    // there, driven by the incoming clock, so the live value is shown).
-    gfxClearRect(13, 11, 27, 1);
-    if (clockSourceMirror) {
-      gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textInfo : appSettings.colorScheme.textEmpty);
-      gfxPrintf(13, 11, "%u BPM", liveClockBpm());
-    } else {
-      gfxPrintf(13, 11, "%u BPM", bpmValue);
+  } else if (row >= 5 && row <= 7) {
+    static const int y[] = {10, 11, 12};
+    const int line = y[row - 5];
+    gfxClearRect(13, line, 27, 1);
+    if (row == 5) {
+      const int bpm = liveClockBpm();
+      if (clockSourceMirror == 1) gfxSetFgColor(appSettings.colorScheme.textInfo);
+      gfxPrintf(13, line, "%3d BPM", bpm);
+      gfxSetFgColor(appSettings.colorScheme.textInfo);
+      if (clockSourceMirror == 1) gfxPrint(25, line, "received");
+    } else if (row == 6) {
+      gfxPrint(13, line, clockSourceMirror == 1 ? "MIDI" : "Off");
+    } else if (row == 7) {
+      if (clockSourceMirror == 1) gfxSetFgColor(appSettings.colorScheme.textInfo);
+      gfxPrint(13, line, clockSourceMirror != 1 && appSettings.midiSendClock ? "MIDI" : "Off");
+      if (clockSourceMirror == 1) gfxPrint(25, line, "MIDI input");
     }
   }
 }
@@ -491,10 +569,8 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
       chipnomadQueuePlaybackStop(chipnomadState);
       reinitializePitchTable(&chipnomadState->project);
     }
-  } else if (row == 5) {
-    // Clock source: Internal / Midi Clock. Persisted in settings.txt
-    // (appSettings.midiClockMode) and applied to the router live; the
-    // audio thread picks it up through the regular project refresh.
+  } else if (row == 6) {
+    // Keep the saved source values compatible with previous versions.
     action = convertMultiAction(action);
     switch (action) {
       case CellEditAction::tap:
@@ -520,18 +596,25 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
         break;
     }
     if (handled) {
-      appSettings.midiClockMode = clockSourceMirror;
+      appSettings.clockSource = clockSourceMirror ? ClockSource::midiClock : ClockSource::internal;
       midiRouterSetClockMode(chipnomadState->midiRouter,
-        clockSourceMirror ? MidiClockMode::slave : MidiClockMode::off);
+        appSettings.clockSource == ClockSource::midiClock ? MidiClockMode::slave : MidiClockMode::off);
+      // Keep the effective tempo when changing sync source.
+      int bpm = (int)(chipnomadState->project.tickRate * 2.5f + 0.5f);
+      if (bpm < BPM_MIN) bpm = BPM_MIN;
+      if (bpm > BPM_MAX) bpm = BPM_MAX;
+      bpmValue = (uint16_t)bpm;
+      fullRedraw();
     }
-  } else if (row == 6) {
-    // Tempo in whole BPM. Fine steps are 1 BPM, coarse 5 BPM; clear
-    // restores the old default 50 Hz = 125 BPM. While slaved to MIDI clock
-    // the tempo is driven by the incoming clock, so edits are swallowed
-    // (the field shows the live followed tempo).
-    if (clockSourceMirror) {
+  } else if (row == 5) {
+    if (clockSourceMirror == 1) {
+      // Slaved to MIDI clock: the tempo is driven by the incoming clock,
+      // so edits are swallowed (the field shows the live followed tempo).
       handled = 1;
     } else {
+      // Tempo in whole BPM. Fine steps are 1 BPM, coarse 5 BPM; clear
+      // restores the old default 50 Hz = 125 BPM.
+      bpmValue = (uint16_t)liveClockBpm();
       action = convertMultiAction(action);
       switch (action) {
         case CellEditAction::tap:
@@ -570,7 +653,15 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
         projectModified = 1;
       }
     }
+  } else if (row == 7) {
+    if (clockSourceMirror == 1) return 0;
+    action = convertMultiAction(action);
+    if (action == CellEditAction::tap || action == CellEditAction::doubleTap) { appSettings.midiSendClock ^= 1; handled = 1; }
+    else handled = edit8noLast(action, &appSettings.midiSendClock, 1, 0, 1);
+    if (handled) midiRouterSetSyncOutput(chipnomadState->midiRouter, appSettings.midiSendClock, appSettings.midiSendTransport);
+
   }
+  if (handled && row >= 6) settingsSave();
 
   return handled;
 }

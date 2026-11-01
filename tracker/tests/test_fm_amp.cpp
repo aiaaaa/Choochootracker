@@ -10,6 +10,16 @@
 #include <cstring>
 #include <vector>
 
+// Compare serialized FM controls, not base-class padding or unused filter fields.
+static void checkFMAmp(const InstrumentFMAmp& expected, const InstrumentFMAmp& actual) {
+ CHECK(actual.enabled==expected.enabled);
+ CHECK(actual.attack==expected.attack);
+ CHECK(actual.decay==expected.decay);
+ CHECK(actual.sustain==expected.sustain);
+ CHECK(actual.release==expected.release);
+ CHECK(actual.envelopeShape==expected.envelopeShape);
+}
+
 TEST_CASE("FM event smoothing preserves steady signal and bridges retriggers") {
  for(float rate:{44100.f,48000.f,96000.f}) {
   CAPTURE(rate);NativeFMAmp amp;amp.init(rate);InstrumentFMAmp settings{};
@@ -59,7 +69,7 @@ TEST_CASE("All native FM types save reopen their independent amp and expose ADSR
   auto before=p->instruments[0];
   REQUIRE(instrumentSave(p.get(),"test_fm_amp.cni",0)==0);
   REQUIRE(instrumentLoad(q.get(),"test_fm_amp.cni",2)==0);
-  CHECK(!memcmp(a,instrumentFMAmpSettings(&q->instruments[2]),sizeof(*a)));
+  checkFMAmp(*a,*instrumentFMAmpSettings(&q->instruments[2]));
   CHECK(!memcmp(tone,instrumentFMToneSettings(&q->instruments[2]),sizeof(*tone)));
   CHECK(!memcmp(&before,&p->instruments[0],sizeof(before)));
   const int first=getInstrumentFunctions(type).modDestinationsCount+1;
@@ -67,7 +77,7 @@ TEST_CASE("All native FM types save reopen their independent amp and expose ADSR
   CHECK_FALSE(instrumentModDestinationAvailable(&p->instruments[0],first+genericModTriggerDecay));
   REQUIRE(projectSave(p.get(),"test_fm_amp.cct")==0);
   REQUIRE(projectLoad(q.get(),"test_fm_amp.cct")==0);
-  CHECK(!memcmp(a,instrumentFMAmpSettings(&q->instruments[0]),sizeof(*a)));
+  checkFMAmp(*a,*instrumentFMAmpSettings(&q->instruments[0]));
   CHECK(!memcmp(tone,instrumentFMToneSettings(&q->instruments[0]),sizeof(*tone)));
  }
  std::remove("test_fm_amp.cni");std::remove("test_fm_amp.cct");projectFree(p.get());projectFree(q.get());

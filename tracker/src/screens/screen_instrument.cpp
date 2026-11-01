@@ -6,6 +6,8 @@
 #include "chipnomad_lib.h"
 #include "project_utils.h"
 #include "screen_instrument.h"
+#include "field_style.h"
+#include "synth/multimode_filter.h"
 #include "user_presets.h"
 #include "user_preset_browser.h"
 #include "waveform_display.h"
@@ -17,7 +19,14 @@
 #include "user_presets.h"
 #include "user_preset_browser.h"
 #include "audio_manager.h"
+#include "synth/instrument_eq.h"
+#include "screen_audio_input.h"
+#include "audio_input_manager.h"
+#include "model_catalog.h"
+#include "monitor_display.h"
 #include <string.h>
+#include <algorithm>
+#include <stdlib.h>
 #include <stdio.h>
 #include <strings.h>
 #include <math.h>
@@ -85,31 +94,18 @@ static SelectionItem instrumentTypeFM[] = {
   {"Arcade / YM2151", (int)InstrumentType::ArcadeFM, NULL, 0},
   {"DX7 FM", (int)InstrumentType::DX7, NULL, 0},
 };
-static SelectionItem instrumentTypeMidi[] = {
+static SelectionItem instrumentTypeUtility[] = {
   {NULL, (int)InstrumentType::Midi, NULL, 0},
+  {NULL, (int)InstrumentType::AudioIn, NULL, 0},
+  {NULL, (int)InstrumentType::Layer, NULL, 0},
 };
 static const SelectionItem instrumentTypeCategories[] = {
   {"CHIP", -1, instrumentTypeChip, 7},
   {"DRUMS", -1, instrumentTypeDrums, 2},
   {"SAMPLE", -1, instrumentTypeSample, 4},
-  {"SYNTH", -1, instrumentTypeSynth, sizeof(instrumentTypeSynth)/sizeof(instrumentTypeSynth[0])},
-  {"MIDI", -1, instrumentTypeMidi, 1},
+  {"SYNTH", -1, instrumentTypeSynth, sizeof(instrumentTypeSynth) / sizeof(instrumentTypeSynth[0])},
+  {"UTILITY", -1, instrumentTypeUtility, 3},
   {"FM", -1, instrumentTypeFM, sizeof(instrumentTypeFM) / sizeof(instrumentTypeFM[0])},
-};
-
-static const InstrumentType instrumentTypesQuickCycle[] = {
-  InstrumentType::none, InstrumentType::DrumSynth, InstrumentType::Sintered,
-  InstrumentType::AY1, InstrumentType::AY2, InstrumentType::AYSample,
-  InstrumentType::SCWF, InstrumentType::BYOWTBL, InstrumentType::Sample, InstrumentType::SoundFont,
-  InstrumentType::AChChid, InstrumentType::Braids,
-  InstrumentType::Plaits, InstrumentType::PlaitsAlt,
-  InstrumentType::MME, InstrumentType::Monk,
-  InstrumentType::SegaPSG, InstrumentType::GBPulse, InstrumentType::GBNoise,
-  InstrumentType::GenesisFM, InstrumentType::ArcadeFM, InstrumentType::DX7, InstrumentType::Midi, InstrumentType::OPLL, InstrumentType::VRC7, InstrumentType::OPL2, InstrumentType::OPL3,
-  InstrumentType::SID,
-#if CHOOCHOO_EXPERIMENTAL_SQ80ESQ
-  InstrumentType::SQ80ESQ,
-#endif
 };
 
 static int editInstrumentType(CellEditAction action, InstrumentType* type) {
@@ -119,10 +115,24 @@ static int editInstrumentType(CellEditAction action, InstrumentType* type) {
   int direction = (action == CellEditAction::increase || action == CellEditAction::increaseBig) ? 1 :
                   (action == CellEditAction::decrease || action == CellEditAction::decreaseBig) ? -1 : 0;
   if (!direction) return 0;
-  int count = sizeof(instrumentTypesQuickCycle) / sizeof(instrumentTypesQuickCycle[0]);
-  for (int i = 0; i < count; ++i) if (instrumentTypesQuickCycle[i] == *type) {
-    *type = instrumentTypesQuickCycle[(i + direction + count) % count];
-    return 1;
+  int count = 0;
+  int current = -1;
+  for (const SelectionItem& category : instrumentTypeCategories) {
+    for (int i = 0; i < category.childCount; ++i) {
+      if (category.children[i].value == (int)*type) current = count;
+      ++count;
+    }
+  }
+  if (count == 0) return 0;
+
+  int target = current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count;
+  for (const SelectionItem& category : instrumentTypeCategories) {
+    for (int i = 0; i < category.childCount; ++i) {
+      if (target-- == 0) {
+        *type = (InstrumentType)category.children[i].value;
+        return 1;
+      }
+    }
   }
   return 0;
 }
@@ -242,6 +252,15 @@ static InstrumentVoicePostSettings* voicePostSettings(Instrument* instrument, In
   return instrumentVoicePostSettings(instrument);
 }
 
+static bool instrumentReferencedByLayer(int slot) {
+  for (const Instrument& instrument : chipnomadState->project.instruments) {
+    if (instrument.type != InstrumentType::Layer) continue;
+    for (const auto& entry : instrument.chip.layer.entries)
+      if (entry.instrument == slot) return true;
+  }
+  return false;
+}
+
 static void setInstrumentType(InstrumentType newType) {
   Instrument* instrument = &chipnomadState->project.instruments[cInstrument];
   InstrumentType oldType = instrument->type;
@@ -250,6 +269,7 @@ static void setInstrumentType(InstrumentType newType) {
     return;
   }
   const bool liveSwitch = chipnomadState->sampleRate > 0 &&
+    !instrumentReferencedByLayer(cInstrument) &&
     chipnomadCanSwitchInstrumentLive(oldType) &&
     chipnomadCanSwitchInstrumentLive(newType);
   if (liveSwitch) audioManager.ensureInstrumentVoices(newType);
@@ -257,9 +277,12 @@ static void setInstrumentType(InstrumentType newType) {
   InstrumentVoicePostSettings* oldPost = voicePostSettings(instrument, oldType);
   int preserveEnvelope = oldPost && (oldPost->attack || oldPost->decay || oldPost->sustain || oldPost->release);
   if (preserveEnvelope) savedEnvelope = *oldPost;
+  const uint8_t savedEQ = instrument->eq;
   getInstrumentFunctions(oldType).free(instrument);
   instrument->type = newType;
   getInstrumentFunctions(newType).init(instrument);
+  // The EQ stays when trying another sound source; clearing the type resets it.
+  if (newType != InstrumentType::none) instrument->eq = savedEQ;
   if (preserveEnvelope && !isSimpleChip(newType)) {
     InstrumentVoicePostSettings* post = voicePostSettings(instrument, newType);
     if (post) {
@@ -332,6 +355,228 @@ static ScreenData screenInstrumentNone = {
   .getLoopRange = NULL,
 };
 
+static int audioInColumns(int row) {
+  return row < 3 ? instrumentCommonColumnCount(row) : row == 3 ? 1 : row == 9 ? 5 : 2;
+}
+static int audioInCellValid(int col, int row) {
+  return row < 3 || row == 3 || row == 4 || row == 9 || (row >= 5 && row <= 8 && col == 1);
+}
+static void audioInDrawInputMeter() {
+  gfxClearRect(0, 11, 16, 1);
+  int source = (int)chipnomadState->project.instruments[cInstrument].audioInputSource;
+  if (source > 0 && source <= PROJECT_MAX_TRACKS) {
+    monitorDisplayDrawTrackHorizontalMeter(source - 1, 0, 11, 16);
+    return;
+  }
+  for (int slot = 0; slot < AUDIO_INPUT_MAX_ARMED; ++slot) {
+    if (audioInputManager.armedDeviceIndex(slot) < 0) continue;
+    monitorDisplayDrawHorizontalMeter(slot, 0, 11, 16);
+    break;
+  }
+}
+static void audioInStatic() {
+  instrumentCommonDrawStatic();
+  gfxSetFgColor(appSettings.colorScheme.textTitles);
+  gfxPrint(0, 6, "Input");
+  gfxPrint(0, 7, "SOURCE");
+  gfxSetFgColor(appSettings.colorScheme.textLabel);
+  gfxPrint(0, 8, "Device");
+  gfxPrint(0, 10, "Input level");
+  instrumentCommonDrawVoicePostStatic(1);
+  audioInDrawInputMeter();
+}
+static void audioInCursor(int col, int row) {
+  if (row < 3) return instrumentCommonDrawCursor(col, row);
+  if (row == 3 && !col) return gfxCursor(kColumnValueX[0], 7, 8);
+  if (instrumentCommonDrawVoicePostCursor(col, row)) return;
+  if (row == 4 && !col) gfxCursor(kColumnValueX[0], 8, 6);
+}
+static void audioInField(int col, int row, CellState state) {
+  if (row < 3) return instrumentCommonDrawField(col, row, state);
+  if (row == 3 && !col) {
+    const Instrument* instrument = &chipnomadState->project.instruments[cInstrument];
+    gfxSetFgColor(fieldNameColor(state));
+    gfxClearRect(kColumnValueX[0], 7, 8, 1);
+    if (instrument->audioInputSource == InstrumentAudioInputSource::external) gfxPrint(kColumnValueX[0], 7, "External");
+    else gfxPrintf(kColumnValueX[0], 7, "Track %u", (unsigned)instrument->audioInputSource);
+    return;
+  }
+  if (instrumentCommonDrawVoicePostField(col, row, state,
+      &chipnomadState->project.instruments[cInstrument].chip.audioIn)) return;
+  if (row != 4 || col) return;
+  fieldDrawLabel(0, 8, "Device", state);
+  gfxSetFgColor(fieldValueColor(state));
+  gfxPrint(kColumnValueX[0], 8, "[Open]");
+}
+static int audioInEdit(int col, int row, CellEditAction action) {
+  if (row < 3) return instrumentCommonOnEdit(col, row, action);
+  if (row == 3 && !col) {
+    Instrument* instrument = &chipnomadState->project.instruments[cInstrument];
+    uint8_t source = (uint8_t)instrument->audioInputSource;
+    int handled = edit8noLast(action, &source, 1, 0, PROJECT_MAX_TRACKS);
+    if (handled) {
+      instrument->audioInputSource = (InstrumentAudioInputSource)source;
+      projectModified = 1;
+      currentScreen->fullRedraw();
+    }
+    return handled;
+  }
+  if (row == 4 && !col) {
+    if (convertMultiAction(action) != CellEditAction::tap) return 0;
+    screenSetup(&screenAudioInput, AUDIO_INPUT_FROM_INSTRUMENT);
+    return 1;
+  }
+  int changed = instrumentCommonOnEditVoicePost(col, row, action,
+    &chipnomadState->project.instruments[cInstrument].chip.audioIn);
+  if (changed) projectModified = 1;
+  return changed;
+}
+static ScreenData screenInstrumentAudioIn = {
+  .rows = 10, .cursorRow = 0, .cursorCol = 0, .topRow = 0, .selectMode = -1,
+  .selectStartRow = 0, .selectStartCol = 0, .selectAnchorRow = 0, .selectAnchorCol = 0,
+  .playbackLevel = ScreenPlaybackLevel::none, .getColumnCount = audioInColumns,
+  .drawStatic = audioInStatic, .drawCursor = audioInCursor, .drawSelection = NULL,
+  .drawRowHeader = NULL, .drawColHeader = NULL, .drawField = audioInField, .onEdit = audioInEdit,
+  .onInput = NULL, .onRawInput = NULL, .isCellValid = audioInCellValid, .getLoopRange = NULL,
+};
+
+static int layerColumns(int row) { return row < 3 ? instrumentCommonColumnCount(row) : 3; }
+static int layerCellValid(int col, int row) { return row < 3 || (row < 3 + INSTRUMENT_LAYER_COUNT && col < 3); }
+
+static const char* layerChildLabel(const Instrument& child) {
+  if (child.name[0]) return child.name;
+  if (child.type == InstrumentType::Braids)
+    return modelCatalogName(child.type, child.chip.braids.model);
+  if (child.type == InstrumentType::Plaits || child.type == InstrumentType::PlaitsAlt)
+    return modelCatalogName(child.type, child.chip.plaits.engine);
+  if (child.type == InstrumentType::DrumSynth) {
+    static const char* names[] = {"Bogie/Kick", "Bogie/Snare", "Bogie/Hat", "Bogie/Clap", "Bogie/Tom", "Bogie/Rim", "Bogie/FM", "Bogie/Noise", "Bogie/Cowbell", "Bogie/Cymbal", "Bogie/Shaker", "Bogie/Clave"};
+    int model = (int)child.chip.drumSynth.engine;
+    return names[model >= 0 && model < (int)DrumSynthEngine::totalCount ? model : 0];
+  }
+  if (child.type == InstrumentType::Sintered) {
+    static const char* names[] = {"Sintered/Knot", "Sintered/Shard", "Sintered/Burst", "Sintered/Comb", "Sintered/Logic", "Sintered/Melt", "Sintered/Squall"};
+    int model = (int)child.chip.sintered.model;
+    return names[model >= 0 && model < (int)SinteredModel::totalCount ? model : 0];
+  }
+  if (child.type == InstrumentType::MME) {
+    static const char* names[] = {"MME/Ring", "MME/Fold", "MME/Cross", "MME/VPM", "MME/Sync", "MME/Logic", "MME/Vocode"};
+    int model = (int)child.chip.mme.model;
+    return names[model >= 0 && model < (int)MMEModel::totalCount ? model : 0];
+  }
+  return instrumentTypeName(child.type);
+}
+
+static void layerStatic() {
+  instrumentCommonDrawStatic();
+  gfxSetFgColor(appSettings.colorScheme.textTitles);
+  gfxPrint(0, 7, "L");
+  gfxPrint(3, 7, "IN");
+  gfxPrint(6, 7, "NAME");
+  gfxPrint(16, 7, "CENTS");
+  gfxPrint(27, 7, "VOL");
+}
+
+static void layerCursor(int col, int row) {
+  if (row < 3) return instrumentCommonDrawCursor(col, row);
+  static const int x[] = {3, 16, 27};
+  static const int width[] = {2, 10, 8};
+  gfxCursor(x[col], 8 + row - 3, width[col]);
+}
+
+static void layerField(int col, int row, CellState state) {
+  if (row < 3) return instrumentCommonDrawField(col, row, state);
+  const int lane = row - 3;
+  const auto& entry = chipnomadState->project.instruments[cInstrument].chip.layer.entries[lane];
+  const int y = 8 + lane;
+  gfxSetFgColor(fieldNameColor(state));
+  gfxPrintf(0, y, "L%d", lane + 1);
+  gfxSetFgColor(fieldValueColor(state));
+  if (col == 0) {
+    gfxPrint(3, y, byteToHexOrEmpty(entry.instrument));
+    gfxClearRect(6, y, 9, 1);
+    if (entry.instrument < PROJECT_MAX_INSTRUMENTS) {
+      const Instrument& child = chipnomadState->project.instruments[entry.instrument];
+      if (child.type != InstrumentType::none && child.type != InstrumentType::Layer) {
+        const char* label = layerChildLabel(child);
+        if (!child.name[0] && strlen(label) > 9)
+          if (const char* model = strrchr(label, '/')) label = model + 1;
+        gfxPrintf(6, y, "%-9.9s", label);
+      }
+    }
+  } else if (col == 1) {
+    const int cents = instrumentLayerTransposeCents(entry.transpose);
+    const float setPosition = (cents + 2400) / 4800.0f;
+    const float livePosition = instrumentLivePosition(liveSource1 + lane * 2);
+    gfxPrintf(16, y, "%+5d", cents);
+    fieldDrawBar(21, y, 5, livePosition < 0.0f ? setPosition : livePosition, state, true,
+                 livePosition < 0.0f ? -1.0f : setPosition);
+  } else {
+    const float setPosition = entry.volume / 255.0f;
+    const float livePosition = instrumentLivePosition(liveSource2 + lane * 2);
+    gfxPrint(27, y, byteToHex(entry.volume));
+    fieldDrawBar(29, y, kFieldBarWidth, livePosition < 0.0f ? setPosition : livePosition, state, false,
+                 livePosition < 0.0f ? -1.0f : setPosition);
+  }
+}
+
+static int editLayerSlot(CellEditAction action, uint8_t* slot) {
+  action = convertMultiAction(action);
+  if (action == CellEditAction::clear) { *slot = EMPTY_VALUE_8; return 1; }
+  int direction = action == CellEditAction::increase || action == CellEditAction::increaseBig ? 1 :
+                  action == CellEditAction::decrease || action == CellEditAction::decreaseBig ? -1 : 0;
+  if (!direction) return 0;
+  int value = *slot < PROJECT_MAX_INSTRUMENTS ? *slot : (direction > 0 ? -1 : PROJECT_MAX_INSTRUMENTS);
+  for (int n = 0; n < PROJECT_MAX_INSTRUMENTS; ++n) {
+    value = (value + direction + PROJECT_MAX_INSTRUMENTS) % PROJECT_MAX_INSTRUMENTS;
+    const InstrumentType type = chipnomadState->project.instruments[value].type;
+    if (type != InstrumentType::none && type != InstrumentType::Layer && value != cInstrument) {
+      *slot = (uint8_t)value;
+      return 1;
+    }
+  }
+  *slot = EMPTY_VALUE_8;
+  return 1;
+}
+
+static int editLayerTranspose(CellEditAction action, uint8_t* value) {
+  action = convertMultiAction(action);
+  if (action == CellEditAction::tap) return 1;
+  if (action == CellEditAction::clear) { *value = 0x80; return 1; }
+  int direction = action == CellEditAction::increase || action == CellEditAction::increaseBig ? 1 :
+                  action == CellEditAction::decrease || action == CellEditAction::decreaseBig ? -1 : 0;
+  if (!direction) return 0;
+  int next = std::clamp((int)*value + direction *
+      (action == CellEditAction::increaseBig || action == CellEditAction::decreaseBig ? 16 : 1), 0, 255);
+  const int previousCents = instrumentLayerTransposeCents(*value);
+  while (next > 0 && next < 255 && instrumentLayerTransposeCents((uint8_t)next) == previousCents)
+    next += direction;
+  *value = (uint8_t)next;
+  return 1;
+}
+
+static int layerEdit(int col, int row, CellEditAction action) {
+  if (row < 3) return instrumentCommonOnEdit(col, row, action);
+  auto& entry = chipnomadState->project.instruments[cInstrument].chip.layer.entries[row - 3];
+  int handled = col == 0 ? editLayerSlot(action, &entry.instrument) :
+                col == 1 ? editLayerTranspose(action, &entry.transpose) :
+                           edit8noLast(action, &entry.volume, 16, 0, 255);
+  if (handled) {
+    projectModified = 1;
+    if (col == 0 && audioManager.reinitializeChips) audioManager.reinitializeChips();
+  }
+  return handled;
+}
+
+static ScreenData screenInstrumentLayer = {
+  .rows = 3 + INSTRUMENT_LAYER_COUNT, .cursorRow = 0, .cursorCol = 0, .topRow = 0, .selectMode = -1,
+  .selectStartRow = 0, .selectStartCol = 0, .selectAnchorRow = 0, .selectAnchorCol = 0,
+  .playbackLevel = ScreenPlaybackLevel::none, .getColumnCount = layerColumns,
+  .drawStatic = layerStatic, .drawCursor = layerCursor, .drawSelection = NULL,
+  .drawRowHeader = NULL, .drawColHeader = NULL, .drawField = layerField, .onEdit = layerEdit,
+  .onInput = NULL, .onRawInput = NULL, .isCellValid = layerCellValid, .getLoopRange = NULL,
+};
+
 static ScreenData* instrumentScreen(void) {
   // Slot navigation can redraw directly without running setup().
   instrumentFMSetContext(cInstrument, chipnomadState->project.instruments[cInstrument].type);
@@ -349,6 +594,7 @@ static ScreenData* instrumentScreen(void) {
 #endif
     &screenInstrumentMonk,
     &screenInstrumentSoundFont,
+    &screenInstrumentAudioIn, &screenInstrumentLayer,
   };
   InstrumentScreenKind kind = getInstrumentDefinition(chipnomadState->project.instruments[cInstrument].type)->screen;
   ScreenData* data = screens[(int)kind];
@@ -362,8 +608,8 @@ static void init(void) {
   typeButtonDown = 0;
   screenInstrumentNone.cursorRow = 0;
   screenInstrumentNone.cursorCol = 0;
-  SelectionItem* groups[] = {instrumentTypeChip, instrumentTypeSample, instrumentTypeSynth, instrumentTypeDrums, instrumentTypeMidi};
-  const int counts[] = {7, 4, int(sizeof(instrumentTypeSynth)/sizeof(instrumentTypeSynth[0])), 2, 1};
+  SelectionItem* groups[] = {instrumentTypeChip, instrumentTypeSample, instrumentTypeSynth, instrumentTypeDrums, instrumentTypeUtility};
+  const int counts[] = {7, 4, int(sizeof(instrumentTypeSynth) / sizeof(instrumentTypeSynth[0])), 2, 3};
   for (int group = 0; group < 5; ++group)
     for (int item = 0; item < counts[group]; ++item)
       groups[group][item].label = getInstrumentDefinition((InstrumentType)groups[group][item].value)->uiName;
@@ -389,7 +635,103 @@ static void fullRedraw(void) {
   screenFullRedraw(screen);
 }
 
+///////////////////////////////////////////////////////////////////////////////
+//
+// Live values: while a track plays this instrument, the bars follow what it
+// plays, as reported by its engine.
+//
+
+static int shownLive[liveControlCount];
+static int shownLiveFor = -1;
+
+// The selected track if it plays this instrument, otherwise the first one
+// that does; NULL when none does or its engine reports nothing.
+static const uint8_t* instrumentLiveControls(void) {
+  const PlaybackStatus* status = chipnomadGetPlaybackStatus(chipnomadState);
+  if (!status) return NULL;
+  auto controls = [&](int t) -> const uint8_t* {
+    const PlaybackTrackState& track = status->tracks[t];
+    if (!status->trackEnabled[t] || track.mode == PlaybackMode::stopped || track.mode == PlaybackMode::none) return NULL;
+    if (track.note.instrument == cInstrument && track.liveInstrument == cInstrument) return track.liveControls;
+    for (int lane = 0; lane < INSTRUMENT_LAYER_COUNT; ++lane) {
+      const PlaybackLayerStatus& child = status->layerTracks[t][lane];
+      if (child.instrument == cInstrument && child.liveInstrument == cInstrument) return child.liveControls;
+    }
+    return NULL;
+  };
+  if (*pSongTrack >= 0 && *pSongTrack < chipnomadState->project.tracksCount)
+    if (const uint8_t* live = controls(*pSongTrack)) return live;
+  for (int t = 0; t < chipnomadState->project.tracksCount; ++t)
+    if (const uint8_t* live = controls(t)) return live;
+  return NULL;
+}
+
+int instrumentLiveValue(int control) {
+  return shownLiveFor == cInstrument && control >= 0 && control < liveControlCount ? shownLive[control] : -1;
+}
+
+float instrumentLivePosition(int control) {
+  const int value = instrumentLiveValue(control);
+  return value < 0 ? -1.0f : value / 255.0f;
+}
+
+// The cell that shows a live control on the current page: the page's own
+// controls first, then the shared filter's cutoff and resonance.
+static bool liveCell(int control, int* col, int* row) {
+  bool (*pageCell)(int, int*, int*) = NULL;
+  const InstrumentType type = chipnomadState->project.instruments[cInstrument].type;
+  if (type == InstrumentType::Layer && control >= liveSource1 && control <= liveSource6) {
+    const int index = control - liveSource1;
+    *col = index % 2 ? 2 : 1;
+    *row = 3 + index / 2;
+    return true;
+  }
+  switch (type) {
+    case InstrumentType::Sample: pageCell = instrumentSampleLiveCell; break;
+    case InstrumentType::SCWF: pageCell = instrumentSCWFLiveCell; break;
+    case InstrumentType::BYOWTBL: pageCell = instrumentBYOWTBLLiveCell; break;
+    case InstrumentType::Braids: pageCell = instrumentBraidsLiveCell; break;
+    case InstrumentType::Plaits:
+    case InstrumentType::PlaitsAlt: pageCell = instrumentPlaitsLiveCell; break;
+    case InstrumentType::MME: pageCell = instrumentMMELiveCell; break;
+    case InstrumentType::DrumSynth: pageCell = instrumentDrumSynthLiveCell; break;
+    case InstrumentType::Sintered: pageCell = instrumentSinteredLiveCell; break;
+    case InstrumentType::AChChid: pageCell = instrumentAChChidLiveCell; break;
+    case InstrumentType::Monk: pageCell = instrumentMonkLiveCell; break;
+    default: break;
+  }
+  if (pageCell && pageCell(control, col, row)) return true;
+  if ((control == liveCutoff || control == liveResonance) &&
+      instrumentVoicePostSettings(&chipnomadState->project.instruments[cInstrument])) {
+    *col = 1;
+    *row = control == liveCutoff ? 7 : 8;
+    return true;
+  }
+  return false;
+}
+
+static void drawLiveValues(void) {
+  if (isCharEdit || charEditIsOpen()) return;
+  if (shownLiveFor != cInstrument) {
+    for (int& value : shownLive) value = -1;
+    shownLiveFor = cInstrument;
+  }
+  const uint8_t* live = instrumentLiveControls();
+  ScreenData* screen = instrumentScreen();
+  for (int control = 0; control < liveControlCount; ++control) {
+    const int value = live ? live[control] : -1;
+    if (value == shownLive[control]) continue;
+    shownLive[control] = value;
+    int col, row;
+    if (!liveCell(control, &col, &row) || screen->topRow) continue;
+    const bool focused = screen->cursorCol == col && screen->cursorRow == row;
+    screen->drawField(col, row, focused ? CellState::focus : CellState::normal);
+    if (focused) screen->drawCursor(col, row);
+  }
+}
+
 static void draw(void) {
+  drawLiveValues();
   if (chipnomadState->project.instruments[cInstrument].type==InstrumentType::SoundFont) {
     auto& d=screenInstrumentSoundFont;
     for (int row : {3,4}) for (int col=0; col<d.getColumnCount(row); ++col)
@@ -403,6 +745,8 @@ static void draw(void) {
   // Field redraws may paint their static preview. The live scope owns this
   // region for the frame, including frames between waveform refreshes.
   instrumentCommonDrawLivePreview();
+  if (chipnomadState->project.instruments[cInstrument].type == InstrumentType::AudioIn)
+    audioInDrawInputMeter();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -413,13 +757,19 @@ static void draw(void) {
 static void drawRowHeader(int row, CellState state) {}
 static void drawColHeader(int col, CellState state) {}
 
+// MIDI instruments make no sound here, so they have no EQ.
+static int instrumentHasEQ(void) {
+  InstrumentType type = chipnomadState->project.instruments[cInstrument].type;
+  return type != InstrumentType::none && type != InstrumentType::Midi;
+}
+
 int instrumentCommonColumnCount(int row) {
   if (row == 0) {
     return 3; // Instrument type, load, save
   } else if (row == 1) {
     return 15; // Instrument name
   } else if (row == 2) {
-    return 4; // Transpose, table speed, volume, pan
+    return instrumentHasEQ() ? 5 : 4; // Transpose, table speed, volume, pan, EQ bank
   }
   return 1; // Default value
 }
@@ -430,7 +780,7 @@ void instrumentCommonDrawStatic(void) {
   gfxSetFgColor(cs.textTitles);
   gfxPrintf(0, 0, "INSTRUMENT %02X", cInstrument);
 
-  gfxSetFgColor(cs.textDefault);
+  gfxSetFgColor(cs.textLabel);
   gfxPrint(0, 2, "Type");
 
   if (chipnomadState->project.instruments[cInstrument].type == InstrumentType::none) return;
@@ -440,6 +790,7 @@ void instrumentCommonDrawStatic(void) {
   gfxPrint(14, 4, "TIC");
   gfxPrint(28, 3, "PAN");
   gfxPrint(28, 4, "VOL");
+  if (instrumentHasEQ()) gfxPrint(28, 5, "EQ");
 }
 
 void instrumentCommonDrawCursor(int col, int row) {
@@ -465,13 +816,22 @@ void instrumentCommonDrawCursor(int col, int row) {
     gfxCursor(32, 4, 2);
   } else if (row == 2 && col == 3) {
     gfxCursor(32, 3, 2);
+  } else if (row == 2 && col == 4) {
+    gfxCursor(32, 5, 2);
   }
 }
 
 void instrumentCommonDrawField(int col, int row, CellState state) {
-  gfxSetFgColor(appSettings.colorScheme.textDefault);
+  const Instrument& instrument = chipnomadState->project.instruments[cInstrument];
+  // The selected field's label lights up with its value.
+  static const struct { int row, col, x, y; const char* text; } labels[] = {
+    {0, 0, 0, 2, "Type"}, {2, 0, 0, 4, "Transp."}, {2, 1, 14, 4, "TIC"}, {2, 2, 28, 4, "VOL"}, {2, 3, 28, 3, "PAN"},
+    {2, 4, 28, 5, "EQ"}};
+  for (const auto& label : labels)
+    if (label.row == row && label.col == col) fieldDrawLabel(label.x, label.y, label.text, state);
+  if (row == 1) fieldDrawLabel(0, 3, "Name", state);
 
-  gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textValue : appSettings.colorScheme.textDefault);
+  gfxSetFgColor(fieldValueColor(state));
 
   if (row == 0 && col == 0) {
     // Instrument type
@@ -488,11 +848,11 @@ void instrumentCommonDrawField(int col, int row, CellState state) {
     gfxPrint(29, 2, "Save");
   } else if (row == 1) {
     // Instrument name
-    gfxClearRect(8, 3, PROJECT_INSTRUMENT_NAME_LENGTH, 1);
-    gfxPrintf(8, 3, "%s", chipnomadState->project.instruments[cInstrument].name);
+    fieldDrawText(8, 3, instrument.name, PROJECT_INSTRUMENT_NAME_LENGTH, state);
   } else if (row == 2 && col == 0) {
     // Transpose
-    gfxPrintf(8, 4, chipnomadState->project.instruments[cInstrument].transposeEnabled ? "On " : "Off");
+    gfxSetFgColor(fieldNameColor(state));
+    gfxPrintf(8, 4, instrument.transposeEnabled ? "On " : "Off");
   } else if (row == 2 && col == 1) {
     // Table tic speed
     gfxPrint(18, 4, byteToHex(chipnomadState->project.instruments[cInstrument].tableSpeed));
@@ -500,22 +860,37 @@ void instrumentCommonDrawField(int col, int row, CellState state) {
     gfxPrint(32, 4, byteToHex(chipnomadState->project.instruments[cInstrument].volume));
   } else if (row == 2 && col == 3) {
     gfxPrint(32, 3, byteToHex(chipnomadState->project.instruments[cInstrument].pan));
+  } else if (row == 2 && col == 4) {
+    gfxPrint(32, 5, byteToHexOrEmpty(chipnomadState->project.instruments[cInstrument].eq));
   }
 }
 
+static const char* filterCharacterName(uint8_t character) {
+  static const char* types[] = {"Off", "Clean", "Classic", "Aggro", "Acid", "Roar", "Snarl"};
+  return types[character == 7 ? 6 : character <= 6 ? character : 1];
+}
+
+// Roar and Snarl have a Color setting where the other characters have Slope.
+static bool filterHasColor(const InstrumentVoicePostSettings* post) {
+  return post && post->filterCharacter >= 5 && post->filterCharacter <= 7;
+}
+
+static const char* filterName(const InstrumentVoicePostSettings* post, int index) {
+  static const char* const names[] = {"Type", "Mode", "Slope", "Cutoff", "Reso"};
+  return index == 2 && filterHasColor(post) ? "Color" : names[index];
+}
+
 void instrumentCommonDrawVoicePostStatic(int drawEnvelope) {
+  const InstrumentVoicePostSettings* post =
+    instrumentVoicePostSettings(&chipnomadState->project.instruments[cInstrument]);
   gfxSetFgColor(appSettings.colorScheme.textTitles);
-  gfxPrint(18, 7, "FILTER");
-  gfxSetFgColor(appSettings.colorScheme.textDefault);
-  gfxPrint(18, 8, "Type");
-  gfxPrint(18, 9, "Mode");
-  gfxPrint(18, 10, "Slope");
-  gfxPrint(18, 11, "Cutoff");
-  gfxPrint(18, 12, "Reso");
+  gfxPrint(kColumnNameX[1], 7, "FILTER");
+  gfxSetFgColor(appSettings.colorScheme.textLabel);
+  for (int i = 0; i < 5; ++i) gfxPrint(kColumnNameX[1], 8 + i, filterName(post, i));
   if (drawEnvelope) {
     gfxSetFgColor(appSettings.colorScheme.textTitles);
     gfxPrint(0, 14, "ADSR");
-    gfxSetFgColor(appSettings.colorScheme.textDefault);
+    gfxSetFgColor(appSettings.colorScheme.textLabel);
     gfxPrint(6, 14, "A");
     gfxPrint(11, 14, "D");
     gfxPrint(16, 14, "S");
@@ -531,18 +906,18 @@ int instrumentCommonDrawVoicePostCursor(int col, int row) {
   }
   if (col && row >= 4 && row <= 8) {
     InstrumentVoicePostSettings* post = instrumentVoicePostSettings(&chipnomadState->project.instruments[cInstrument]);
-    int width = 2;
+    int width = kFieldNumberWidth;  // Cutoff and Reso, with their bars
     if (row == 4) {
-      static const char* types[] = {"Off", "Clean", "Classic", "Aggro", "Acid"};
-      width = (int)strlen(types[post && post->filterCharacter <= 4 ? post->filterCharacter : 1]);
+      width = (int)strlen(filterCharacterName(post ? post->filterCharacter : 1));
+    } else if (row == 5) {
+      width = 2;
     } else if (row == 6) {
-      width = 5;
-    } else if (row == 7) {
-      char value[12];
-      snprintf(value, sizeof(value), "%u Hz", post ? post->filterCutoffHz : 0);
-      width = (int)strlen(value);
+      width = filterHasColor(post) ? kFieldNumberWidth : 5;
+    } else if (row == 7 && post) {
+      // The bar shows the cutoff; the line below gives it in Hz.
+      screenMessage(0, "Cutoff %u Hz", post->filterCutoffHz);
     }
-    gfxCursor(26, row + 4, width);
+    gfxCursor(kColumnValueX[1], row + 4, width);
     return 1;
   }
   return 0;
@@ -552,20 +927,31 @@ int instrumentCommonDrawVoicePostField(int col, int row, CellState state,
                                         const InstrumentVoicePostSettings* post) {
   if (row == 9) {
     const uint8_t values[] = {post->attack, post->decay, post->sustain, post->release, post->envelopeShape};
-    gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textValue : appSettings.colorScheme.textDefault);
+    static const char* const labels[] = {"A", "D", "S", "R", "SHP"};
+    fieldDrawLabel(col == 4 ? 27 : 6 + col * 5, 14, labels[col], state);
+    gfxSetFgColor(fieldValueColor(state));
     gfxPrint(col == 4 ? 31 : 7 + col * 5, 14, byteToHex(values[col]));
     instrumentCommonDrawEnvelopePreview(post->attack, post->decay, post->sustain, post->release, post->envelopeShape);
     return 1;
   }
   if (!col || row < 4 || row > 8) return 0;
-  gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textValue : appSettings.colorScheme.textDefault);
-  gfxClearRect(26, row + 4, 8, 1);
+  const int x = kColumnValueX[1], y = row + 4;
+  fieldDrawLabel(kColumnNameX[1], y, filterName(post, row - 4), state);
+  gfxSetFgColor(fieldNameColor(state));
+  gfxClearRect(x, y, kFieldNumberWidth, 1);
   switch (row) {
-    case 4: { static const char* types[] = {"Off", "Clean", "Classic", "Aggro", "Acid"}; gfxPrint(26, 8, types[post->filterCharacter <= 4 ? post->filterCharacter : 1]); break; }
-    case 5: { static const char* modes[] = {"LP", "BP", "HP"}; gfxPrint(26, 9, modes[post->filterMode <= 2 ? post->filterMode : 0]); break; }
-    case 6: gfxPrint(26, 10, post->filterSlope24dB ? "24 dB" : "12 dB"); break;
-    case 7: gfxPrintf(26, 11, "%u Hz", post->filterCutoffHz); break;
-    case 8: gfxPrint(26, 12, byteToHex(post->filterResonance)); break;
+    case 4: gfxPrint(x, y, filterCharacterName(post->filterCharacter)); break;
+    case 5: { static const char* modes[] = {"LP", "BP", "HP"}; gfxPrint(x, y, modes[post->filterMode <= 2 ? post->filterMode : 0]); break; }
+    case 6:
+      if (filterHasColor(post)) fieldDrawNumber(x, y, post->filterColor, state);
+      else gfxPrint(x, y, post->filterSlope24dB ? "24 dB" : "12 dB");
+      break;
+    case 7: case 8: {
+      // While a track plays the instrument, the bar shows what it plays.
+      fieldDrawNumber(x, y, row == 7 ? filterControlFromCutoff(post->filterCutoffHz) : post->filterResonance, state,
+                      -1.0f, false, instrumentLivePosition(row == 7 ? liveCutoff : liveResonance));
+      break;
+    }
   }
   return 1;
 }
@@ -581,12 +967,16 @@ int instrumentCommonOnEditVoicePost(int col, int row, CellEditAction action,
   if (!col) return 0;
   switch (row) {
     case 4: {
-      int handled = edit8noLast(action, &post->filterCharacter, 1, 0, 4);
+      if (post->filterCharacter == 7) post->filterCharacter = 6;
+      int handled = edit8noLast(action, &post->filterCharacter, 1, 0, 6);
       post->filterEnabled = post->filterCharacter != 0;
+      if (handled) currentScreen->fullRedraw();
       return handled;
     }
     case 5: return edit8noLast(action, &post->filterMode, 1, 0, 2);
-    case 6: return edit8noLast(action, &post->filterSlope24dB, 1, 0, 1);
+    case 6: return post->filterCharacter >= 5 && post->filterCharacter <= 7
+      ? edit8noLast(action, &post->filterColor, 16, 0, 255)
+      : edit8noLast(action, &post->filterSlope24dB, 1, 0, 1);
     case 7: return editFilterCutoff(action, &post->filterCutoffHz);
     case 8: return edit8noLast(action, &post->filterResonance, 16, 0, 255);
     default: return 0;
@@ -626,7 +1016,7 @@ void instrumentCommonDrawEnvelopePreview(uint8_t attack, uint8_t decay, uint8_t 
   if (!envelopePreviewBitmap) return;
 
   Bitmap* bitmap = envelopePreviewBitmap;
-  memset(bitmap->data, 0, bitmap->widthPixels * bitmap->heightPixels);
+  gfxBitmapClear(bitmap);
   const int width = bitmap->widthPixels - 1;
   const int attackEnd = 3 + ((int)attack * width) / (255 * 7);
   const int decayEnd = attackEnd + 3 + ((int)decay * width) / (255 * 6);
@@ -654,11 +1044,14 @@ void instrumentCommonDrawLivePreview(void) {
   }
   const PlaybackStatus* playback = chipnomadGetPlaybackStatus(chipnomadState);
   const auto now = std::chrono::steady_clock::now();
-  int track = -1;
+  int track = -1, monitor = -1;
   for (int i = 0; i < chipnomadState->project.tracksCount; ++i) {
-    if (playback->tracks[i].note.instrument == cInstrument &&
-        chipnomadState->voiceMonitors[i].active &&
-        (track < 0 || i == *pSongTrack)) track = i;
+    int candidate = playback->tracks[i].note.instrument == cInstrument ? i : -1;
+    for (int lane = 0; candidate < 0 && lane < INSTRUMENT_LAYER_COUNT; ++lane)
+      if (playback->layerTracks[i][lane].instrument == cInstrument)
+        candidate = PROJECT_MAX_TRACKS + i * INSTRUMENT_LAYER_COUNT + lane;
+    if (candidate >= 0 && chipnomadState->voiceMonitors[candidate].active &&
+        (track < 0 || i == *pSongTrack)) { track = i; monitor = candidate; }
   }
   if (track < 0) {
     if (!livePreviewWasActive) return;
@@ -683,12 +1076,12 @@ void instrumentCommonDrawLivePreview(void) {
     livePreviewLastActivity = now;
     int hz = appSettings.waveformRefreshHz;
     if (hz < 1 || hz > 60) hz = 30;
-    if (track != livePreviewTrack || livePreviewRefresh == std::chrono::steady_clock::time_point() ||
+    if (monitor != livePreviewTrack || livePreviewRefresh == std::chrono::steady_clock::time_point() ||
         std::chrono::duration<float>(now - livePreviewRefresh).count() >= 1.0f / hz) {
-      renderFloatPreview(livePreviewBitmap, chipnomadState->voiceMonitors[track].samples,
+      renderFloatPreview(livePreviewBitmap, chipnomadState->voiceMonitors[monitor].samples,
                          VOICE_MONITOR_SAMPLES);
       livePreviewRefresh = now;
-      livePreviewTrack = track;
+      livePreviewTrack = monitor;
     }
   }
   // Cached bitmap pixels are transparent; clear on every draw, not only when
@@ -706,6 +1099,28 @@ void instrumentCommonDrawLivePreview(void) {
                                         post->release, post->envelopeShape);
   }
   livePreviewWasActive = 1;
+}
+
+// The EQ field holds an EQ bank number. EDIT on "--" picks an unused bank;
+// EDIT + d-pad changes the number. A short EDIT on a number opens the EQ
+// screen when released (inputEQField), so it is not handled here.
+static int editEQBank(CellEditAction action, uint8_t* bank) {
+  action = convertMultiAction(action);
+  if (action == CellEditAction::clear) {
+    *bank = EMPTY_VALUE_8;
+    return 1;
+  }
+  const int step = action == CellEditAction::increase ? 1 : action == CellEditAction::decrease ? -1 :
+                   action == CellEditAction::increaseBig ? 16 : action == CellEditAction::decreaseBig ? -16 : 0;
+  if (*bank >= PROJECT_EQ_BANKS) {
+    if (!step && action != CellEditAction::tap && action != CellEditAction::doubleTap) return 0;
+    *bank = instrumentEQUnusedBank(&chipnomadState->project, cInstrument);
+    if (*bank == EMPTY_VALUE_8) screenMessage(MESSAGE_TIME, "All EQ banks are in use");
+    return *bank != EMPTY_VALUE_8;
+  }
+  if (!step) return 0;
+  *bank = (uint8_t)std::clamp(*bank + step, 0, PROJECT_EQ_BANKS - 1);
+  return 1;
 }
 
 int instrumentCommonOnEdit(int col, int row, enum CellEditAction action) {
@@ -767,10 +1182,131 @@ int instrumentCommonOnEdit(int col, int row, enum CellEditAction action) {
       chipnomadState->project.instruments[cInstrument].pan = 0x80;
       handled = 1;
     } else handled = edit8noLast(action, &chipnomadState->project.instruments[cInstrument].pan, 16, 0, 255);
+  } else if (row == 2 && col == 4) {
+    handled = editEQBank(action, &chipnomadState->project.instruments[cInstrument].eq);
   }
 
   if (handled) projectModified = 1;
   return handled;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+//
+// Header navigation
+//
+// The top rows are laid out in two areas: Type and Name on the left, and
+// Load, Save, PAN, VOL and EQ on the right. Arrow keys there go to the field
+// that is on screen in that direction rather than the next one in order.
+
+struct HeaderField {
+  int row, col, x, y, width;
+};
+
+static const int kHeaderReach = 2;  // how far sideways up/down may look for a field
+
+static int headerFields(HeaderField* fields) {
+  const Instrument& instrument = chipnomadState->project.instruments[cInstrument];
+  int count = 0;
+  auto add = [&](int row, int col, int x, int y, int width) { fields[count++] = {row, col, x, y, width}; };
+  add(0, 0, 8, 2, (int)strlen(instrumentTypeName(instrument.type)));
+  add(0, 1, 23, 2, 4);
+  add(0, 2, 29, 2, 4);
+  if (instrument.type == InstrumentType::none) return count;
+  if (instrument.type == InstrumentType::Monk) {
+    // MonkSynth's own header (instrument_monk.cpp): TR, TIC, VOL, PAN, then EQ.
+    const int x[] = {3, 12, 22, 31}, width[] = {3, 2, 2, 2};
+    for (int col = 0; col < 4; ++col) add(1, col, x[col], 3, width[col]);
+    if (instrumentHasEQ()) add(1, 4, 31, 4, 2);
+    return count;
+  }
+  for (int col = 0; col < PROJECT_INSTRUMENT_NAME_LENGTH; ++col) add(1, col, 8 + col, 3, 1);
+  add(2, 0, 8, 4, 3);
+  add(2, 1, 18, 4, 2);
+  add(2, 2, 32, 4, 2);
+  add(2, 3, 32, 3, 2);
+  if (instrumentHasEQ()) add(2, 4, 32, 5, 2);
+  return count;
+}
+
+static int horizontalGap(int x0, int w0, int x1, int w1) {
+  return std::max(0, std::max(x1 - (x0 + w0), x0 - (x1 + w1)));
+}
+
+// A short EDIT on an EQ number opens that EQ bank's screen when EDIT is
+// released; EDIT + d-pad changes the number instead.
+static int eqEditPressed = 0;
+
+static int inputEQField(ScreenData* screen, int isKeyDown, int keys) {
+  const int row = chipnomadState->project.instruments[cInstrument].type == InstrumentType::Monk ? 1 : 2;
+  const uint8_t bank = chipnomadState->project.instruments[cInstrument].eq;
+  if (screen->cursorRow != row || screen->cursorCol != 4 || !instrumentHasEQ()) {
+    eqEditPressed = 0;
+    return 0;
+  }
+  if (isKeyDown && keys == keyEdit) {
+    eqEditPressed = bank < PROJECT_EQ_BANKS;  // a press on "--" picks a bank instead
+    return 0;
+  }
+  if (isKeyDown && keys != keyEdit) eqEditPressed = 0;
+  if (!isKeyDown && keys == 0 && eqEditPressed) {
+    eqEditPressed = 0;
+    screenSetup(&screenInstrumentEQ, bank);
+    return 1;
+  }
+  return 0;
+}
+
+static int inputHeaderNavigation(ScreenData* screen, int isKeyDown, int keys) {
+  const int dx = keys == keyLeft ? -1 : keys == keyRight ? 1 : 0;
+  const int dy = keys == keyUp ? -1 : keys == keyDown ? 1 : 0;
+  if (!isKeyDown || (!dx && !dy) || screen->selectMode == 1 || screen->topRow != 0) return 0;
+  HeaderField fields[PROJECT_INSTRUMENT_NAME_LENGTH + 16];
+  const int count = headerFields(fields);
+  const int firstRow = chipnomadState->project.instruments[cInstrument].type == InstrumentType::Monk ? 2 : 3;
+  int x = 0, y = 0, width = 0, fromHeader = 0;
+  for (int i = 0; i < count; ++i)
+    if (fields[i].row == screen->cursorRow && fields[i].col == screen->cursorCol) {
+      x = fields[i].x; y = fields[i].y; width = fields[i].width; fromHeader = 1;
+    }
+  if (!fromHeader) {
+    // Up from the first row below the header starts from where its cursor is.
+    if (dy >= 0 || screen->cursorRow != firstRow) return 0;
+    screen->drawCursor(screen->cursorCol, screen->cursorRow);
+    gfxGetCursor(&x, &y, &width);
+  }
+
+  const HeaderField* target = NULL;
+  int best = 0, bestTie = 0;
+  if (dx) {
+    for (int i = 0; i < count; ++i) {
+      const HeaderField& f = fields[i];
+      if (f.y != y || (dx > 0 ? f.x < x + width : f.x + f.width > x)) continue;
+      int gap = dx > 0 ? f.x - (x + width) : x - (f.x + f.width);
+      if (!target || gap < best) { target = &f; best = gap; }
+    }
+  } else {
+    // The nearest line in that direction with a field close enough sideways.
+    // The header fields are on lines 2 to 5.
+    for (int line = dy < 0 ? std::min(y - 1, 5) : y + 1; line >= 2 && line <= 5 && !target; line += dy)
+      for (int i = 0; i < count; ++i) {
+        const HeaderField& f = fields[i];
+        if (f.y != line) continue;
+        int gap = horizontalGap(x, width, f.x, f.width), tie = abs(f.x - x);
+        if (gap > kHeaderReach) continue;
+        if (!target || gap < best || (gap == best && tie < bestTie)) { target = &f; best = gap; bestTie = tie; }
+      }
+  }
+  if (!target) {
+    // Down from the header's lowest fields leaves it the usual way; other
+    // dead ends stay put rather than jump across the screen.
+    return fromHeader && dy <= 0;
+  }
+  screen->drawField(screen->cursorCol, screen->cursorRow, CellState::normal);
+  screen->cursorRow = target->row;
+  screen->cursorCol = target->col;
+  screen->drawField(screen->cursorCol, screen->cursorRow, CellState::focus);
+  screen->drawCursor(screen->cursorCol, screen->cursorRow);
+  return 1;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -870,6 +1406,10 @@ static int onInput(int isKeyDown, int keys, int tapCount) {
     if (instrumentTypePopupInput(isKeyDown, keys, screen)) return 1;
 
     if (inputScreenNavigation(keys, tapCount)) return 1;
+
+    if (inputHeaderNavigation(screen, isKeyDown, keys)) return 1;
+
+    if (inputEQField(screen, isKeyDown, keys)) return 1;
 
     if (screenInput(screen, isKeyDown, keys, tapCount)) return 1;
   }

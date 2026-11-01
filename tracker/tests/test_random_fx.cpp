@@ -438,7 +438,8 @@ TEST_CASE_FIXTURE(RandomFxPlaybackFixture, "RNN quantizer mode snaps to the scal
 TEST_CASE("RNS/RNN keep their FX IDs") {
   CHECK((int)fxRNS == 270);
   CHECK((int)fxRNN == 271);
-  CHECK((int)fxTotalCount == 272);
+  CHECK((int)fxLST == 272);
+  CHECK((int)fxTotalCount == 279);
 }
 
 TEST_CASE("RNS/RNN resolve through name-based serialization") {

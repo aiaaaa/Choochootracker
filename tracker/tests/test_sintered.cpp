@@ -2,6 +2,7 @@
 #include "project.h"
 #include "synth/sintered_voice.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -31,11 +32,44 @@ TEST_CASE("Sintered motion center is static and both envelope sides alter sound"
   CHECK(adDiff > .01); CHECK(dDiff > .01);
 }
 
+TEST_CASE("Sintered motion extremes strongly animate every model") {
+  for (int model = 0; model < (int)SinteredModel::totalCount; ++model) {
+    InstrumentSintered still = sinteredFixture((SinteredModel)model), attack = still, decay = still;
+    attack.motion = 0; decay.motion = 255;
+    SinteredVoice a, b, c; a.init(48000); b.init(48000); c.init(48000);
+    a.configure(&still, 6000, 1, 20000, 0); b.configure(&attack, 6000, 1, 20000, 0); c.configure(&decay, 6000, 1, 20000, 0);
+    a.noteOn(); b.noteOn(); c.noteOn(); std::vector<float> x(4096), y(4096), z(4096);
+    a.render(x.data(), x.size()); b.render(y.data(), y.size()); c.render(z.data(), z.size());
+    double attackDiff = 0.0, decayDiff = 0.0;
+    for (size_t i = 0; i < x.size(); ++i) { attackDiff += std::fabs(x[i] - y[i]); decayDiff += std::fabs(x[i] - z[i]); }
+    CAPTURE(model); CHECK(attackDiff > 1.0); CHECK(decayDiff > 1.0);
+  }
+}
+
+TEST_CASE("Sintered block-rate constants are stable across callback block sizes") {
+  for (int model = 0; model < (int)SinteredModel::totalCount; ++model) {
+    InstrumentSintered s = sinteredFixture((SinteredModel)model);
+    s.motion = 220;
+    SinteredVoice whole, chunked; whole.init(48000); chunked.init(48000);
+    whole.configure(&s, 6000, 1, 20000, 0); chunked.configure(&s, 6000, 1, 20000, 0);
+    whole.noteOn(); chunked.noteOn();
+    std::vector<float> a(4096), b(4096);
+    whole.render(a.data(), a.size());
+    for (size_t offset = 0; offset < b.size(); offset += 128)
+      chunked.render(b.data() + offset, 128);
+    float maximumDifference = 0.0f;
+    for (size_t i = 0; i < a.size(); ++i)
+      maximumDifference = std::max(maximumDifference, std::fabs(a[i] - b[i]));
+    CAPTURE(model); CAPTURE(maximumDifference);
+    CHECK(maximumDifference < 0.001f);
+  }
+}
+
 TEST_CASE("Sintered CNI round trip preserves its controls") {
   Project saved, loaded; fillFXNames(); projectInit(&saved); projectInit(&loaded);
   Instrument* instrument = &saved.instruments[0]; getInstrumentFunctions(InstrumentType::Sintered).init(instrument); std::strcpy(instrument->name, "Sintered Melt");
-  InstrumentSintered* s = &instrument->chip.sintered; s->model = SinteredModel::melt; s->decay = 91; s->mod = 144; s->a = 31; s->b = 202; s->motion = 20; s->c = 78;
+  InstrumentSintered* s = &instrument->chip.sintered; s->model = SinteredModel::squall; s->decay = 91; s->mod = 144; s->a = 31; s->b = 202; s->motion = 20; s->c = 78;
   const char* path = "test_sintered.cni"; REQUIRE(instrumentSave(&saved, path, 0) == 0); REQUIRE(instrumentLoad(&loaded, path, 0) == 0); std::remove(path);
-  const InstrumentSintered& restored = loaded.instruments[0].chip.sintered; CHECK(loaded.instruments[0].type == InstrumentType::Sintered); CHECK(restored.model == SinteredModel::melt);
+  const InstrumentSintered& restored = loaded.instruments[0].chip.sintered; CHECK(loaded.instruments[0].type == InstrumentType::Sintered); CHECK(restored.model == SinteredModel::squall);
   CHECK(restored.decay == 91); CHECK(restored.mod == 144); CHECK(restored.a == 31); CHECK(restored.b == 202); CHECK(restored.motion == 20); CHECK(restored.c == 78);
 }

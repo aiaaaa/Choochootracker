@@ -2,7 +2,9 @@
 
 This personal experiment integrates the standalone Hybrid C++ engine. Enable with
 `CHOOCHOO_EXPERIMENTAL_SQ80ESQ=1`; the personal PortMaster and web targets enable it.
-Other native targets default off. Work is on `experimental/sq80esq`.
+Other native targets default off. The experiment originated on
+`experimental/sq80esq`; current upstream compatibility work lives on
+`personal/r36h`, shared by device and web.
 Engine source/version and the Rev2 integration extensions are documented under
 `chipnomad_lib/experimental/hybrid/`. Waveform samples and private presets are
 external user data, absent from public packaging.
@@ -28,6 +30,28 @@ FACTORY contains twelve original Hybrid Starters and Stuart Keith's unchanged
 MIT-licensed TRIBEL example, with source/license records. These are parameter
 programs, not samples. See `docs/sq80esq-preset-sources.md`. USER remains
 `instruments/USER/sq80esq` and is never copied into public releases.
+
+## Upstream 1.0.21 integration — November 1, 2026
+
+When carrying this experiment forward from its original branch, retain these
+adaptations for upstream `77907e06`:
+
+- SQ80 pools cover direct tracks and independent Layer children. Preparation,
+  installation, voice updates, rendering and stop handling use the shared voice
+  owner layout, so a Layer can select SQ80 without borrowing another track's voice.
+- The native preset preview initializes on demand. Both USER-browser and imported
+  SysEx auditions hold the audio lock while preparing the preview; sample-rate
+  changes reinitialize it only after it has been prepared.
+- Saved SQ80 instrument ID `28` and its performance FX IDs remain unchanged.
+  Audio In and Layer use separate personal IDs `31` and `32`.
+- This changes tracker integration, not the Hybrid synthesis engine or SQ80's
+  native filter. No shared Roar/Snarl Filter Color control is added to SQ80.
+  Waveform banks and personal presets remain private external assets.
+
+`tracker/tests/test_sq80.cpp` includes a synthetic-bank regression that renders
+SQ80 as a Layer child, checks finite nonzero audio and unchanged patch data, and
+verifies that Stop silences the child voices. Existing standalone, controller,
+chord-tail and preset tests remain part of the personal test suite.
 
 ## Roll / table performance FX
 

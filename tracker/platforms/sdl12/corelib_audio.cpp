@@ -1,4 +1,7 @@
 #include "corelib_audio.h"
+int audioOutputDeviceCount(void) { return 0; }
+int audioOutputDeviceName(int, char* buffer, int size) { if (buffer && size > 0) buffer[0] = 0; return 1; }
+void audioOutputSelect(const char*) {}
 #include <SDL/SDL.h>
 
 static void sdlAudioCallback(void* userdata, uint8_t* buffer, int bufferBytes) {
@@ -22,7 +25,7 @@ int audioSetup(AudioCallback* audioCallback, int sampleRate, int bufferSize) {
     return 1;
   }
 
-  SDL_PauseAudio(0);
+  // Match SDL2: the owner resumes only after project replacement is complete.
 
   return 0;
 }

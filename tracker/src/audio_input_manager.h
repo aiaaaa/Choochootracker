@@ -22,6 +22,8 @@ constexpr int AUDIO_INPUT_LEVEL_SAMPLES = 256;
 // writer-thread hiccups without unbounded memory.
 struct AudioInputRing {
   static constexpr unsigned int CAPACITY = 8192;
+  static constexpr unsigned int MASK = CAPACITY - 1;
+  static_assert((CAPACITY & MASK) == 0, "AudioInputRing capacity must be a power of two");
   int16_t samples[CAPACITY * 2]; // interleaved stereo
   std::atomic<unsigned int> head{0}; // producer (capture callback)
   std::atomic<unsigned int> tail{0}; // consumer (writer thread)
@@ -29,7 +31,7 @@ struct AudioInputRing {
 
   // Realtime-safe push from the capture callback. Returns false when full
   // (sample block dropped, counter bumped).
-  bool push(const int16_t* stereo, int stereoSampleCount);
+  bool push(const int16_t* stereo, int stereoSampleCount, int channels = 2);
   // Drains up to stereoSampleCount samples; returns how many were read.
   int pop(int16_t* stereo, int stereoSampleCount);
   void clear();
@@ -89,7 +91,11 @@ class AudioInputManager {
 
   // Audio thread (output callback). Mixes monitored capture into the output
   // buffer after chipnomadRender(). No-op when monitor is off.
-  void mixMonitor(int16_t* buffer, int stereoSamples);
+  void mixMonitor(float* buffer, int stereoSamples);
+
+  // Output callback: independent of recorder and dry monitor consumption.
+  // Returns false without touching the destination when no live data exists.
+  bool readLiveInput(float* stereo, int frames);
 
   // Test/diagnostic hooks.
   unsigned int droppedCount() const;
@@ -118,6 +124,8 @@ class AudioInputManager {
   // by mixMonitor on the output audio thread. Separate from the recorder
   // rings so monitoring never steals recorded data.
   AudioInputRing monitorRing_;
+  AudioInputRing liveRing_;
+  int16_t liveChunk_[1024 * 2];
   int16_t monitorChunk_[1024 * 2];
   int monitorGain_ = 16384; // -6 dB (Q15)
   // Level accumulation (capture callback side).

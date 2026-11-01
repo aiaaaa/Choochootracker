@@ -2,6 +2,7 @@
 #include <initializer_list>
 #include <string.h>
 #include "project.h"
+#include "synth/instrument_eq.h"
 #include "project_instruments.h"
 #include "utils.h"
 
@@ -98,6 +99,8 @@ FXGroup fxGroups[] = {
 #endif
   {"MonkSynth FX", NULL, 0, 8, InstrumentType::Monk},
   {"SoundFont FX", NULL, 0, 8, InstrumentType::SoundFont},
+  {"Audio in FX", NULL, 0, 8, InstrumentType::AudioIn},
+  {"Layer FX", NULL, 0, 8, InstrumentType::Layer},
 };
 int fxGroupCount = sizeof(fxGroups) / sizeof(FXGroup);
 
@@ -153,10 +156,11 @@ void fillFXNames() {
     for (int i = 0; i < definition->fxCount; ++i) { names[i].fx = (FX)definition->fxList[i].fx; strcpy(names[i].name, definition->fxList[i].name); }
   }
 
-  for (auto type : {InstrumentType::Monk, InstrumentType::SoundFont}) {
+  for (int index = fxGroupCount - 4; index < fxGroupCount; ++index) {
+    auto type = fxGroups[index].instType;
     const auto* definition = getInstrumentDefinition(type);
     auto* names = instrumentGroupNames[(int)type];
-    auto& group = fxGroups[fxGroupCount - (type == InstrumentType::Monk ? 2 : 1)];
+    auto& group = fxGroups[index];
     group.fxList = names; group.count = definition->fxCount;
     for (int i = 0; i < definition->fxCount; ++i) {
       names[i].fx = (FX)definition->fxList[i].fx;
@@ -215,6 +219,8 @@ void projectInit(Project* p) {
     p->trackTilt[i] = 0x80;
   }
   p->tiltPivotHz = 1000;
+  instrumentEQDefaults(&p->masterEQ);
+  for (auto& eq : p->eqBanks) instrumentEQDefaults(&eq);
   p->reverbReturn = 100;
   p->reverbTime = 180;
   p->reverbDamping = 160;

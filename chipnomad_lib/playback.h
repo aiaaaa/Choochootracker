@@ -53,6 +53,7 @@ struct PlaybackNoteState {
   int16_t fineOffset; // Fine pitch offset (cents or periods, depending on linearPitch setting)
   int16_t periodOffset; // Period offset
   uint8_t volume1; // Instrument volume
+  uint8_t layerGainActive; // volume1 is a Layer multiplier, including zero.
   uint8_t volume2; // Instrument table volume
   uint8_t volume3; // Aux table volume
   int16_t volumeOffset; // Phrase-volume offset in the 0-127 domain
@@ -77,6 +78,16 @@ struct PlaybackTrackQueue {
   int phraseRow;
   int loop;
   LiveQueueAction liveAction;
+};
+
+// Sound controls an engine reports back after applying commands and
+// modulation, as positions along their bars (00-FF), so the instrument
+// page's bars can follow playback. The sources are the engine's own
+// controls in page order.
+enum LiveControl : uint8_t {
+  liveSource1, liveSource2, liveSource3, liveSource4, liveSource5,
+  liveSource6, liveSource7, liveSource8, liveSource9, liveSource10,
+  liveCutoff, liveResonance, liveControlCount
 };
 
 struct PlaybackTrackState {
@@ -111,6 +122,10 @@ struct PlaybackTrackState {
   uint32_t conditionVisits[16];
   uint32_t conditionRandom;
   uint16_t conditionPhrase;
+
+  // What the engine last played for liveInstrument's sound controls.
+  uint8_t liveInstrument;
+  uint8_t liveControls[liveControlCount];
 
   // Currently playing note
   PlaybackNoteState note;
@@ -201,7 +216,9 @@ struct StopRange {
 struct PlaybackState {
   Project* p;
   PlaybackTrackState tracks[PROJECT_MAX_TRACKS];
+  PlaybackTrackState layerTracks[PROJECT_MAX_TRACKS][INSTRUMENT_LAYER_COUNT];
   PlaybackChipState chips[PROJECT_MAX_CHIPS];
+  PlaybackChipState layerChips[PROJECT_MAX_VOICE_OWNERS];
   uint8_t trackEnabled[PROJECT_MAX_TRACKS];
   LoopRange loopRange;
   StopRange stopRange;
