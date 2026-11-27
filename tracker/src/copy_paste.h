@@ -12,6 +12,7 @@ void copyGroove(int grooveIdx, int startRow, int endRow, int isCut);
 int pasteGroove(int grooveIdx, int startRow);
 
 // Song copy/paste
+// Cutting an entirely empty range removes the gap without replacing the clipboard.
 void copySong(int startCol, int startRow, int endCol, int endRow, int isCut);
 int pasteSong(int startCol, int startRow);
 void shiftSongColumnUp(int col, int startRow);
@@ -22,6 +23,7 @@ int pasteChain(int chainIdx, int startCol, int startRow);
 
 // Phrase copy/paste
 void copyPhrase(int phraseIdx, int startCol, int startRow, int endCol, int endRow, int isCut);
+int canPastePhrase(int startCol);
 int pastePhrase(int phraseIdx, int startCol, int startRow);
 
 // Table copy/paste
@@ -40,7 +42,7 @@ void pasteWavetable(int wavetableIdx);
 int cloneChain(int srcIdx, int dstIdx);
 int clonePhrase(int srcIdx, int dstIdx);
 int cloneInstrument(int srcIdx, int dstIdx);
-int deepCloneChain(int chainIdx);
+int deepCloneChain(int chainIdx, int track = -1);
 int cloneChainToNext(int srcIdx);
 int clonePhraseToNext(int srcIdx);
 int cloneInstrumentToNext(int srcIdx);

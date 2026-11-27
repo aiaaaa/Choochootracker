@@ -8,6 +8,10 @@ extern "C" {
 #endif
 
 void projectInitAY(Project* p);
+// Seed a simplified-mode project with one default-length pattern + phrase
+// per track at song row 0. No-op when the project is in classic mode.
+// Call AFTER setting project->viewMode (projectInit resets it to classic).
+void projectUtilsSeedSimplifiedPatterns(Project* p);
 // Does chain have notes?
 int8_t chainHasNotes(Project* p, int chain);
 // Does phrase have notes?
@@ -24,6 +28,11 @@ void instrumentSwap(Project* p, uint8_t inst1, uint8_t inst2);
 int findEmptyChain(Project* p, int start);
 int findEmptyPhrase(Project* p, int start);
 int findEmptyInstrument(Project* p, int start);
+int allocateTrackSlot(bool* freeSlots, int size, int track);
+bool chainSlotIsPristine(Project* p, int chain);
+void collectFreePhraseSlots(Project* p, bool* freeSlots);
+int findEmptyChainForTrack(Project* p, int track);
+int findEmptyPhraseForTrack(Project* p, int track);
 
 // Cleanup functions
 int cleanupUnusedPhrases(Project* p);

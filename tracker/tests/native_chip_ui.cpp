@@ -5,6 +5,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <vector>
+#include <string>
 #include <memory>
 #include <algorithm>
 #include <cmath>
@@ -12,14 +13,21 @@
 #include "soundbank_library.h"
 #include "chipnomad_lib.h"
 #include "app.h"
+#include "edit_history.h"
 #include "screen_project.h"
+#include "screen_export.h"
+#include "midi/smf_file.h"
+#include "screen_groovebox.h"
 #include "corelib_font.h"
 #include "corelib_gfx.h"
 #include "screens.h"
 #include "screen_instrument.h"
+#include "field_style.h"
+#include "screen_layout.h"
 #include "selection_popup.h"
 #include "waveform_display.h"
 #include "monitor_display.h"
+#include "background.h"
 #include "audio_input_manager.h"
 #include "screen_audio_input.h"
 #include "dx7_patch.h"
@@ -36,21 +44,74 @@
 #include "soundbank_library.h"
 #include "soundbank_runtime.h"
 #include "synth/sample_voice.h"
+#include "synth/braids_voice.h"
+#include "synth/mme_voice.h"
+#include "synth/instrument_eq.h"
 #include "synth/sample_transient.h"
 #include "synth/sr_wavetable_loader.h"
 #include "audio_manager.h"
+#include "corelib_audio.h"
+#include "file_browser.h"
+#include "midi/midi_router.h"
+#include "chipnomad_lib_live_stick.h"
 #include <fstream>
 #include <thread>
 #include <chrono>
 #include <cctype>
+#include "pattern_utils.h"
+#include "external/mutable/stmlib/utils/random.h"
 extern SDL_Renderer* renderer;
 static const char* output;
+#ifdef BMP_STREAM_TEST
+static bool captureAudioCallback;
+static AudioCallback* previewAudioCallback;
+extern "C" int __real_audioSetup(AudioCallback*, int, int);
+extern "C" void __real_audioPause(int);
+extern "C" int __wrap_audioSetup(AudioCallback* callback, int rate, int frames) {
+  if (captureAudioCallback) previewAudioCallback = callback;
+  return __real_audioSetup(callback, rate, frames);
+}
+extern "C" void __wrap_audioPause(int paused) {
+  __real_audioPause(captureAudioCallback ? 1 : paused);
+}
+static const char* virtualBMPPath = "/ChooChooTracker/__bmp_stream_test__.bmp";
+static std::string virtualBMPBacking;
+static std::string settingsOverride;
+static int virtualBMPOpens;
+extern "C" FILE* __real_fopen(const char*, const char*);
+extern "C" FILE* __wrap_fopen(const char* path, const char* mode) {
+  if (!settingsOverride.empty() && std::filesystem::path(path).filename() == "settings.txt")
+    return __real_fopen(settingsOverride.c_str(), mode);
+  if (!virtualBMPBacking.empty() && !strcmp(path, virtualBMPPath)) {
+    ++virtualBMPOpens;
+    return __real_fopen(virtualBMPBacking.c_str(), mode);
+  }
+  return __real_fopen(path, mode);
+}
+#endif
 static void require(bool condition,const char* why){if(!condition){fprintf(stderr,"FAIL: %s\n",why);exit(2);}}
 static std::vector<uint32_t> framePixels(){std::vector<uint32_t> pixels(640*480);require(SDL_RenderReadPixels(renderer,nullptr,SDL_PIXELFORMAT_ARGB8888,pixels.data(),640*4)==0,"frame pixels");return pixels;}
 static size_t trackerInkPixels(const std::vector<uint32_t>& pixels){size_t count=0;for(uint32_t p:pixels){int r=(p>>16)&255,g=(p>>8)&255,b=p&255;int hi=std::max(r,std::max(g,b)),lo=std::min(r,std::min(g,b));if(hi-lo>40||lo>120)++count;}return count;}
 static void capture(const char* name,bool redraw=true){if(redraw)appDraw();auto* s=SDL_CreateRGBSurfaceWithFormat(0,640,480,32,SDL_PIXELFORMAT_ARGB8888);require(s,"surface");require(SDL_RenderReadPixels(renderer,nullptr,s->format->format,s->pixels,s->pitch)==0,"pixels");char path[2048];snprintf(path,sizeof(path),"%s/%s.bmp",output,name);require(SDL_SaveBMP(s,path)==0,"capture");SDL_FreeSurface(s);}
 static void key(int down,int keys){appDraw();currentScreen->onInput(down,keys,1);appDraw();}
 static void tapEdit(){key(1,keyEdit);key(0,0);}
+static void appButton(int button, bool down) {
+  MainLoopEventData event = {};
+  event.type = down ? MainLoopEvent::keyDown : MainLoopEvent::keyUp;
+  event.data.input = {InputDeviceType::logical, button};
+  appOnEvent(event);
+  float audio[256 * 2];
+  chipnomadRender(chipnomadState, audio, 256);
+  appDraw();
+}
+static void appChord(int modifier, int button) {
+  // Independent gestures model an expired double-tap window, not instant consecutive taps.
+  appResetInputState();
+  if (modifier) appButton(modifier, true);
+  appButton(button, true);
+  appButton(button, false);
+  if (modifier) appButton(modifier, false);
+}
 static void useTheme(const std::string& filename) {
   const std::string path = "themes/" + filename;
   require(loadTheme(path.c_str()) == 0, "theme loaded");
@@ -143,6 +204,9 @@ static void captureHomepage() {
       case 17: return sampleSlicesTheme;
       case 18: return insertTheme;
       case 19: return reverbTheme;
+      case 20: return "IDEColorThemes/GruvLight.cth";
+      case 21: return "IDEColorThemes/MatchaDark.cth";
+      case 22: return "IDEColorThemes/TokyoNightDark.cth";
       default: return baseTheme;
     }
   };
@@ -270,12 +334,121 @@ static void captureHomepage() {
   key(1, keyShift | keyUp);
   capture("reverb");
   screenMessage(0, "");
+
+  Instrument& fatty = prepareHomepageInstrument(InstrumentType::Bass808, "Deep Glide");
+  fatty.chip.bass808.subWaveform = 3; fatty.chip.bass808.subLevel = 176;
+  fatty.chip.bass808.drive = 112; fatty.chip.bass808.glide = 68;
+  fatty.chip.bass808.filterCutoffHz = 2345; fatty.chip.bass808.filterResonance = 128;
+  show(20, "engine-fatty", &screenInstrument);
+
+  Instrument& sophie = prepareHomepageInstrument(InstrumentType::DigiSophie, "Metallic Shard");
+  sophie.chip.drumSynth.engine = static_cast<DrumSynthEngine>(3);
+  sophie.chip.drumSynth.decay = 144; sophie.chip.drumSynth.tone = 164;
+  sophie.chip.drumSynth.sweep = 152; sophie.chip.drumSynth.noise = 104;
+  sophie.chip.drumSynth.fm = 96; sophie.chip.drumSynth.drive = 88;
+  show(21, "engine-digisophie", &screenInstrument);
+
+  auto& source = chipnomadState->project.instruments[1];
+  getInstrumentFunctions(source.type).free(&source);
+  memset(&source, 0, sizeof(source));
+  getInstrumentFunctions(InstrumentType::Monk).init(&source);
+  snprintf(source.name, sizeof(source.name), "Vowel Source");
+  source.volume = 224; source.pan = 128;
+  Instrument& carrier = prepareHomepageInstrument(InstrumentType::Braids, "Vocoded CSAW");
+  carrier.chip.braids.model = 0;
+  carrier.chip.braids.attack = carrier.chip.braids.decay = 0;
+  carrier.chip.braids.sustain = 255;
+  carrier.modulation[0] = {ModulationType::Audio, 1, 127, 0, 0, 64, 64,
+    (uint8_t)AudioModulationMode::vocoder};
+  *pSongTrack = 1;
+  show(22, "track-vocoder", &screenModulation);
   soundbankShutdown();
-  printf("Captured 20 homepage screens as 640x480 BMPs.\n");
+  printf("Captured 23 homepage screens as 640x480 BMPs.\n");
 }
 int main(int argc,char** argv){
   if(argc!=2&&argc!=3) return 1;
+  setvbuf(stdout, nullptr, _IONBF, 0);
   output=argv[1];initDefaultAppSettings();appSettings.screenWidth=640;appSettings.screenHeight=480;fontSetCurrent(fontGetDefault());require(!gfxSetup(&appSettings.screenWidth,&appSettings.screenHeight),"SDL dummy setup");
+  if(argc==3 && !strcmp(argv[2],"--midi-export-only")) {
+    namespace fs = std::filesystem;
+    chipnomadState = chipnomadCreate();
+    require(chipnomadState != nullptr, "MIDI export state");
+    screensInitAll();
+    projectFree(&chipnomadState->project); projectInitAY(&chipnomadState->project);
+    auto& p = chipnomadState->project;
+    p.tracksCount = 1;
+    p.song[0][0] = 0; p.chains[0].rows[0].phrase = 0;
+    p.phrases[0].rows[0].note = 48;
+    p.phrases[0].rows[0].instrument = 0;
+    p.phrases[0].rows[0].volume = 100;
+    p.phrases[0].rows[2].note = NOTE_OFF;
+    const auto root = fs::absolute(fs::path(output) / "midi-export-regression");
+    const auto destination = root / "nested";
+    require(!fs::exists(root), "MIDI export fixture must not already exist");
+    snprintf(appSettings.exportPath, sizeof(appSettings.exportPath), "%s", destination.string().c_str());
+    snprintf(appSettings.projectFilename, sizeof(appSettings.projectFilename), "midi-test");
+    for (const char* name : {"midi-test.mid", "midi-test_001.mid"}) {
+      require(exportCommonOnEdit(0, 5, CellEditAction::tap) == 1, "MIDI export action handled");
+      const auto path = destination / name;
+      SmfReadResult result{};
+      require(smfReadFile(path.string().c_str(), &result) == 0, "UI export writes a valid MIDI file");
+      require(result.channels[0].count == 2, "exported MIDI contains note on and off");
+      require(result.channels[0].events[0].note == 60 &&
+              result.channels[0].events[0].velocity == 100, "exported MIDI preserves pitch and velocity");
+      smfFreeReadResult(&result);
+    }
+    require(fs::remove(destination / "midi-test.mid"), "remove first MIDI export");
+    require(fs::remove(destination / "midi-test_001.mid"), "remove collision MIDI export");
+    require(fs::remove(destination), "remove MIDI export destination");
+    require(fs::remove(root), "remove MIDI export fixture");
+    chipnomadDestroy(chipnomadState); chipnomadState = nullptr;
+    gfxCleanup(); SDL_Quit();
+    puts("PASS: first MIDI export creates missing nested folders; repeat export preserves existing files.");
+    return 0;
+  }
+#ifdef BMP_STREAM_TEST
+  if(argc==3 && !strcmp(argv[2],"--bmp-stream-only")) {
+    const std::string bmp = (std::filesystem::path(output) / "bmp-stream-valid.bmp").string();
+    const std::string invalid = (std::filesystem::path(output) / "bmp-stream-invalid.bmp").string();
+    SDL_Surface* fixture = SDL_CreateRGBSurfaceWithFormat(0, 2, 2, 32, SDL_PIXELFORMAT_ARGB8888);
+    require(fixture != nullptr, "BMP fixture surface");
+    require(SDL_FillRect(fixture, nullptr, 0xff123456) == 0, "BMP fixture pixels");
+    require(SDL_SaveBMP(fixture, bmp.c_str()) == 0, "BMP fixture saved");
+    SDL_FreeSurface(fixture);
+    FILE* bad = fopen(invalid.c_str(), "wb");
+    require(bad != nullptr, "invalid BMP fixture opened");
+    require(fwrite("not a BMP", 1, 9, bad) == 9, "invalid BMP fixture written");
+    require(fclose(bad) == 0, "invalid BMP fixture closed");
+    virtualBMPBacking = bmp;
+    SDL_Surface* bypass = SDL_LoadBMP(virtualBMPPath);
+    require(bypass == nullptr && virtualBMPOpens == 0, "SDL bypass cannot resolve virtual path");
+    for (const char* path : {bmp.c_str(), virtualBMPPath}) {
+      GfxImage* image = gfxImageLoadBMP(path);
+      require(image != nullptr, "title BMP loaded through application stream");
+      require(gfxImageWidth(image) == 2 && gfxImageHeight(image) == 2, "BMP dimensions preserved");
+      gfxImageFree(image);
+      for (int layout = 0; layout <= 1; ++layout)
+        require(gfxBackgroundLoadBMP(path, layout, (int)BackgroundTint::original, 100) == 1,
+          "background BMP loaded for stretch and tile");
+    }
+    require(virtualBMPOpens == 3, "both BMP entry points use application fopen");
+    virtualBMPBacking = invalid;
+    require(gfxImageLoadBMP(virtualBMPPath) == nullptr, "invalid virtual title BMP rejected");
+    require(gfxBackgroundLoadBMP(virtualBMPPath, 0, 0, 100) == 0, "invalid virtual background rejected");
+    virtualBMPBacking = bmp + ".missing";
+    require(gfxImageLoadBMP(virtualBMPPath) == nullptr, "missing virtual title BMP rejected");
+    require(strstr(SDL_GetError(), "Could not open BMP") != nullptr, "open failure reports SDL error");
+    require(gfxBackgroundLoadBMP(virtualBMPPath, 0, 0, 100) == 0, "missing virtual background rejected");
+    require(gfxBackgroundLoadBMP("", 0, 0, 100) == 0, "empty BMP path rejected");
+    require(gfxImageLoadBMP(nullptr) == nullptr, "null BMP path rejected");
+    virtualBMPBacking.clear();
+    require(std::filesystem::remove(bmp), "BMP fixture removed");
+    require(std::filesystem::remove(invalid), "invalid BMP fixture removed");
+    gfxCleanup(); SDL_Quit();
+    printf("BMP stream paths passed: normal, virtual, tile/stretch, invalid, missing, empty\n");
+    return 0;
+  }
+#endif
   if(argc==3 && !strcmp(argv[2],"--startup-smoke")) {
     require(!std::filesystem::exists(getAutosavePath()), "run startup smoke in an isolated package without autosave");
     appSetup(); appDraw();
@@ -299,6 +472,1136 @@ int main(int argc,char** argv){
     return 0;
   }
   chipnomadState=chipnomadCreate();require(chipnomadState,"state");require(!projectLoad(&chipnomadState->project,"projects/gm-midi-demo.cct"),"fixture");
+  if(argc==3 && !strcmp(argv[2],"--song-branches-only")) {
+    screensInitAll(); waveformDisplayInit(); monitorDisplayInit();
+    // PortMaster's gptokeyb profile sends Z for B, regardless of desktop layout.
+    const InputCode buttonB = {InputDeviceType::keyboard, SDLK_z};
+    appSettings.keyMapping.keyOpt[0] = buttonB;
+    auto send = [](InputCode input, MainLoopEvent type) {
+      MainLoopEventData event{};
+      event.type = type;
+      event.data.input = input;
+      appOnEvent(event);
+      screenApplyPending();
+    };
+    auto shift = [&](int direction) {
+      appResetInputState();
+      send({InputDeviceType::logical, keyShift}, MainLoopEvent::keyDown);
+      send({InputDeviceType::logical, direction}, MainLoopEvent::keyDown);
+      send({InputDeviceType::logical, direction}, MainLoopEvent::keyUp);
+      send({InputDeviceType::logical, keyShift}, MainLoopEvent::keyUp);
+    };
+    struct Branch { const AppScreen* screen; int enter, leave; const char* name; };
+    bool stayed = true;
+    for (const Branch& branch : {Branch{&screenProject, keyUp, keyDown, "Project"},
+                                 Branch{&screenSettings, keyDown, keyUp, "Settings"}}) {
+      screenSetup(&screenSong, 0);
+      screenApplyPending();
+      shift(branch.enter);
+      require(currentScreen == branch.screen, "Shift enters the Song branch");
+      for (auto eventType : {MainLoopEvent::keyDown, MainLoopEvent::keyUp}) {
+        send(buttonB, eventType);
+        if (currentScreen != branch.screen) {
+          fprintf(stderr, "FAIL: B %s leaves %s\n", eventType == MainLoopEvent::keyDown ? "press" : "release", branch.name);
+          stayed = false;
+          break;
+        }
+      }
+      if (currentScreen != branch.screen) continue;
+      shift(branch.leave);
+      require(currentScreen == &screenSong, "Shift returns from the Song branch");
+    }
+    require(stayed, "B does not leave Project or Settings");
+    chipnomadDestroy(chipnomadState); chipnomadState = nullptr;
+    gfxCleanup(); SDL_Quit();
+    puts("PASS: B stays in Project and Settings; Shift navigation still works.");
+    return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--song-creation-only")) {
+    screensInitAll(); waveformDisplayInit(); monitorDisplayInit();
+    require(audioManager.start(48000, 256) == 0, "Song creation audio fixture");
+    audioPause(1);
+    for (bool simplified : {false, true}) {
+      projectFree(&chipnomadState->project); projectInitAY(&chipnomadState->project);
+      auto& p = chipnomadState->project;
+      canonicalSimplifiedActive = simplified;
+      appSettings.defaultPatternLength = 4;
+      screenSong.init();
+      *pChainRow = 0;
+      chipnomadInitChips(chipnomadState, 48000, nullptr);
+      screenSetup(&screenSong, 0); appDraw();
+      editHistoryClear();
+      appChord(0, keyEdit);
+      require(p.song[0][0] == 0, "tap recalls initial ID without a track bank");
+      require(grooveboxTrackLength(&p, 0, 0) == (simplified ? 4 : 0),
+        "only Simplified materializes the default length");
+      appChord(0, keyUndo);
+      require(p.song[0][0] == EMPTY_VALUE_16 && chainSlotIsPristine(&p, 0),
+        "creation undo includes materialized bars");
+      appChord(0, keyRedo);
+      require(p.song[0][0] == 0 && grooveboxTrackLength(&p, 0, 0) == (simplified ? 4 : 0),
+        "creation redo restores the exact length");
+      p.chains[0].rows[0].phrase = 5;
+      p.phrases[5].rows[0].note = 60;
+      appChord(0, keyDown); appChord(0, keyEdit);
+      require(p.song[1][0] == 0, "tap links the last selected chain");
+      appChord(0, keyUndo);
+      require(p.song[1][0] == EMPTY_VALUE_16, "undo removes the linked occurrence");
+      appChord(0, keyRedo);
+      require(p.song[1][0] == 0 && p.phrases[5].rows[0].note == 60, "redo preserves shared content");
+      screenSong.onInput(1, keyEdit, 2); screenSong.onInput(0, 0, 2); appDraw();
+      require(p.song[1][0] == 1, "double-tap chooses the next free ID");
+      require(grooveboxTrackLength(&p, 1, 0) == (simplified ? 4 : 0), "double-tap default length");
+      p.chains[2].rows[7].transpose = 1;
+      p.chainToPatternMap[3] = 20;
+      p.patternToChainMap[21] = 4;
+      p.song[9][0] = 5;
+      screenSong.onInput(1, keyEdit, 2); screenSong.onInput(0, 0, 2); appDraw();
+      require(p.song[1][0] == 6, "next ID skips retained, converted and referenced slots");
+      chainClear(&p.chains[2]); p.chainToPatternMap[3] = EMPTY_VALUE_16;
+      p.patternToChainMap[21] = EMPTY_VALUE_16; p.song[9][0] = EMPTY_VALUE_16;
+      p.song[1][0] = PROJECT_MAX_CHAINS - 1;
+      screenSong.onInput(1, keyEdit, 2); screenSong.onInput(0, 0, 2); appDraw();
+      require(p.song[1][0] == PROJECT_MAX_CHAINS - 1 &&
+        strstr(screenGetActiveMessage(), "No free"), "allocation at the last ID does not wrap");
+      if (!simplified) continue;
+
+      auto raw = [&](SDL_Keycode code) {
+        MainLoopEventData event{};
+        event.data.input = {InputDeviceType::keyboard, code};
+        event.type = MainLoopEvent::keyDown; appOnEvent(event); appDraw();
+        event.type = MainLoopEvent::keyUp; appOnEvent(event); appDraw();
+      };
+      appChord(0, keyDown);
+      raw(SDLK_ESCAPE);
+      raw(SDLK_2);
+      require(p.song[2][0] == 2 && grooveboxTrackLength(&p, 2, 0) == 4, "first hex digit materializes");
+      raw(SDLK_a);
+      require(p.song[2][0] == 0x2a && grooveboxTrackLength(&p, 2, 0) == 4, "second hex digit materializes final ID");
+      require(chainSlotIsPristine(&p, 2), "typing two digits leaves no intermediate chain");
+      require(editHistoryUndo(), "hex second digit undo");
+      require(p.song[2][0] == 2 && grooveboxTrackLength(&p, 2, 0) == 4, "hex undo restores first digit and bars");
+      require(editHistoryRedo() && p.song[2][0] == 0x2a && chainSlotIsPristine(&p, 2), "hex redo restores final ID");
+      appChord(0, keyDown);
+      p.chains[0x3f].rows[0].phrase = 6;
+      p.phrases[6].rows[0].note = 68;
+      raw(SDLK_3); raw(SDLK_f);
+      require(p.song[3][0] == 0x3f && p.phrases[6].rows[0].note == 68 &&
+        grooveboxTrackLength(&p, 3, 0) == 1 && chainSlotIsPristine(&p, 3),
+        "typing an existing ID preserves its contents and frees the intermediate chain");
+      appChord(0, keyDown);
+      for (auto& full : p.phrases) full.rows[0].note = 48;
+      projectModified = 0; raw(SDLK_b);
+      require(p.song[4][0] == EMPTY_VALUE_16 && !projectModified &&
+        strstr(screenGetActiveMessage(), "No free phrase"), "hex allocation failure leaves no partial assignment");
+      raw(SDLK_ESCAPE); appChord(0, keyEdit);
+      require(p.song[4][0] == 0x3f, "failed hex entry preserves last selected ID");
+    }
+    canonicalSimplifiedActive = false;
+    editHistoryClear(); audioManager.stop(); chipnomadDestroy(chipnomadState); chipnomadState = nullptr;
+    gfxCleanup(); SDL_Quit();
+    printf("Classic and Simplified Song creation UI passed\n");
+    return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--undo-only")) {
+    screensInitAll(); waveformDisplayInit(); monitorDisplayInit();
+#ifdef BMP_STREAM_TEST
+    captureAudioCallback = true;
+#endif
+    require(audioManager.start(48000, 256) == 0, "undo audio fixture");
+    audioPause(1);
+    projectFree(&chipnomadState->project); projectInitAY(&chipnomadState->project);
+    auto& p = chipnomadState->project;
+    p.song[0][0] = 0; p.chains[0].rows[0].phrase = 0;
+    *pSongRow = *pSongTrack = *pChainRow = 0;
+    chipnomadInitChips(chipnomadState, 48000, nullptr);
+    auto undo = [&]() { appChord(0, keyUndo); };
+    auto redo = [&]() { appChord(0, keyRedo); };
+    auto open = [&](const AppScreen* screen, int value) { screenSetup(screen, value); appDraw(); };
+    editHistoryClear();
+    open(&screenPhrase, 0);
+    const Phrase empty = p.phrases[0];
+    appChord(keyEdit, keyUp);
+    const Phrase edited = p.phrases[0];
+    require(std::memcmp(&edited, &empty, sizeof(Phrase)), "production phrase edit");
+    undo();
+    require(!std::memcmp(&p.phrases[0], &empty, sizeof(Phrase)), "phrase undo");
+    redo();
+    require(!std::memcmp(&p.phrases[0], &edited, sizeof(Phrase)), "phrase redo");
+
+    editHistoryClear(); open(&screenChain, 0);
+    const Chain oldChain = p.chains[0];
+    appChord(keyEdit, keyUp); const Chain newChain = p.chains[0];
+    require(std::memcmp(&newChain, &oldChain, sizeof(Chain)), "production chain edit");
+    undo(); require(!std::memcmp(&p.chains[0], &oldChain, sizeof(Chain)), "chain undo");
+    redo(); require(!std::memcmp(&p.chains[0], &newChain, sizeof(Chain)), "chain redo");
+
+    editHistoryClear(); open(&screenTable, 7);
+    const Table oldTable = p.tables[7];
+    appChord(keyEdit, keyUp); const Table newTable = p.tables[7];
+    require(std::memcmp(&newTable, &oldTable, sizeof(Table)), "production table edit");
+    undo(); require(!std::memcmp(&p.tables[7], &oldTable, sizeof(Table)), "table undo preserves selected table");
+    redo(); require(!std::memcmp(&p.tables[7], &newTable, sizeof(Table)), "table redo");
+
+    editHistoryClear(); open(&screenSong, 0);
+    const auto oldCell = p.song[0][0];
+    appChord(keyEdit, keyUp);
+    require(p.song[0][0] != oldCell, "production song edit");
+    open(&screenSettings, 0);
+    require(screenTouchTap(2, 14), "touch history entry");
+    appChord(0, keyEdit);
+    require(currentScreen == &screenSelectionPopup, "touch/controller opens history menu");
+    appChord(0, keyEdit);
+    require(currentScreen == &screenSettings && p.song[0][0] == oldCell, "controller history menu undo");
+    redo(); require(p.song[0][0] != oldCell, "menu undo keeps redo");
+
+    p.song[0][0] = 0; p.chains[0].rows[0].phrase = 0; p.chains[0].rows[1].phrase = 0;
+    canonicalSimplifiedActive = true;
+    editHistoryClear(); open(&screenPhrase, 0);
+    appChord(keyEdit, keyUp);
+    const int fresh = p.chains[0].rows[0].phrase;
+    require(fresh != 0, "canonical edit isolates shared bar");
+    const Phrase isolated = p.phrases[fresh];
+    undo();
+    require(p.chains[0].rows[0].phrase == 0 && p.chains[0].rows[1].phrase == 0, "one undo restores shared references");
+    redo();
+    require(p.chains[0].rows[0].phrase == fresh && !std::memcmp(&p.phrases[fresh], &isolated, sizeof(Phrase)), "shared bar redo exact");
+    editHistoryClear();
+    p.chains[0].rows[0].phrase = p.chains[0].rows[1].phrase = 0;
+    open(&screenPhrase, 0);
+    auto rawJazz = [&](SDL_Keycode code, bool down) {
+      MainLoopEventData event{};
+      event.type = down ? MainLoopEvent::keyDown : MainLoopEvent::keyUp;
+      event.data.input = {InputDeviceType::keyboard, code};
+      appOnEvent(event); appDraw();
+    };
+    rawJazz(SDLK_ESCAPE, true); rawJazz(SDLK_ESCAPE, false);
+    rawJazz(SDLK_x, true); rawJazz(SDLK_x, false);
+    const auto jazzPhrase = p.chains[0].rows[0].phrase;
+    require(jazzPhrase != 0, "key jazz isolates shared bar");
+    undo(); require(p.chains[0].rows[0].phrase == 0, "key jazz undo includes release reconciliation");
+    redo(); require(p.chains[0].rows[0].phrase == jazzPhrase, "key jazz redo restores binding");
+    rawJazz(SDLK_ESCAPE, true); rawJazz(SDLK_ESCAPE, false);
+    canonicalSimplifiedActive = false;
+
+    auto& instrument = prepareHomepageInstrument(InstrumentType::Braids, "Undo");
+    open(&screenInstrument, 0); editHistoryClear();
+    const Instrument original = instrument;
+    require(instrumentCommonOnEdit(0, 0, CellEditAction::increase), "production instrument engine change");
+    appDraw();
+    const Instrument switched = instrument;
+    require(switched.type != original.type, "engine actually changes");
+    undo(); require(!std::memcmp(&instrument, &original, sizeof(Instrument)), "engine undo includes envelope and modulation");
+    redo(); require(!std::memcmp(&instrument, &switched, sizeof(Instrument)), "engine redo exact");
+    undo(); editHistoryClear();
+    screenInstrumentBraids.cursorRow = 3; screenInstrumentBraids.cursorCol = 0;
+    const auto oldModel = instrument.chip.braids.model;
+    appChord(keyEdit, keyRight);
+    const auto newModel = instrument.chip.braids.model;
+    require(newModel != oldModel, "production model edit");
+    undo(); require(instrument.chip.braids.model == oldModel, "model undo");
+    redo(); require(instrument.chip.braids.model == newModel, "model redo");
+
+    MainLoopEventData raw{};
+    raw.data.input = {InputDeviceType::keyboard, SDLK_z};
+#ifdef __APPLE__
+    const SDL_Keymod historyModifier = KMOD_GUI;
+#else
+    const SDL_Keymod historyModifier = KMOD_CTRL;
+#endif
+    SDL_SetModState(historyModifier); raw.type = MainLoopEvent::keyDown; appOnEvent(raw); appDraw();
+    require(instrument.chip.braids.model == oldModel, "platform Undo shortcut runs before key jazz");
+    SDL_SetModState(KMOD_NONE); raw.type = MainLoopEvent::keyUp; appOnEvent(raw); appDraw();
+    SDL_SetModState(SDL_Keymod(historyModifier | KMOD_SHIFT)); raw.type = MainLoopEvent::keyDown; appOnEvent(raw); appDraw();
+    require(instrument.chip.braids.model == newModel, "platform Redo shortcut redoes");
+    SDL_SetModState(KMOD_NONE); raw.type = MainLoopEvent::keyUp; appOnEvent(raw); appDraw();
+    editHistoryClear();
+    screenInstrumentBraids.cursorRow = 3; screenInstrumentBraids.cursorCol = 0;
+    appChord(0, keyEdit);
+    require(currentScreen == &screenSelectionPopup, "model popup opens");
+    appChord(0, keyRight); appChord(0, keyDown); appChord(0, keyEdit);
+    require(currentScreen == &screenInstrument && instrument.chip.braids.model != newModel, "model popup commits");
+    const auto popupModel = instrument.chip.braids.model;
+    undo(); require(instrument.chip.braids.model == newModel, "popup model undo");
+    redo(); require(instrument.chip.braids.model == popupModel, "popup model redo");
+
+    editHistoryClear();
+    auto& sampler = prepareHomepageInstrument(InstrumentType::Sample, "Undo PCM").chip.sample;
+    sampler.frameCount = 4; sampler.channels = 1; sampler.sampleRate = 48000;
+    sampler.data = static_cast<int16_t*>(malloc(8));
+    require(sampler.data != nullptr, "sampler undo PCM");
+    for (int i = 0; i < 4; ++i) sampler.data[i] = int16_t(1000 + i);
+    open(&screenInstrument, 0);
+    require(instrumentCommonOnEdit(0, 0, CellEditAction::increase), "sampler engine switch");
+    appDraw(); undo();
+    require(instrument.type == InstrumentType::Sample, "sampler engine undo");
+    for (int i = 0; i < 4; ++i) require(instrument.chip.sample.data[i] == 1000 + i, "sampler undo preserves PCM");
+    redo(); require(instrument.type != InstrumentType::Sample, "sampler engine redo");
+    require(editHistoryBytes() <= 256 * 1024 && editHistoryResourceBytes() <= 8 * 1024 * 1024, "bounded UI history");
+    capture("undo-model");
+    editHistoryClear(); audioManager.stop(); chipnomadDestroy(chipnomadState); chipnomadState = nullptr;
+    gfxCleanup(); SDL_Quit();
+    printf("Undo production UI passed: Phrase, Chain, Song, Table, shared bars, engines, models, controller menu, desktop shortcuts\n");
+    return 0;
+  }
+#ifdef BMP_STREAM_TEST
+  if(argc==3 && !strcmp(argv[2],"--midi-browser-only")) {
+    namespace fs = std::filesystem;
+    screensInitAll(); waveformDisplayInit(); monitorDisplayInit();
+    projectFree(&chipnomadState->project); projectInitAY(&chipnomadState->project);
+    auto& p = chipnomadState->project;
+    cInstrument = *pSongTrack = *pSongRow = *pChainRow = 0;
+    p.song[0][0] = 0; p.chains[0].rows[0].phrase = 0;
+    chipnomadInitChips(chipnomadState, 48000, nullptr);
+    captureAudioCallback = true;
+    require(!audioManager.start(48000, 512) && previewAudioCallback, "browser audio callback captured");
+    auto render = [&](int blocks) {
+      std::vector<int16_t> audio(size_t(blocks) * 1024);
+      for (int n = 0; n < blocks; ++n) previewAudioCallback(audio.data() + n * 1024, 512);
+      return audio;
+    };
+    auto energy = [](const std::vector<int16_t>& audio) {
+      double sum = 0; for (int16_t x : audio) sum += double(x) * x; return sum / audio.size();
+    };
+    auto crossings = [](const std::vector<int16_t>& audio) {
+      int count = 0;
+      for (size_t n = 2; n < audio.size(); n += 2)
+        if (audio[n - 2] <= 0 && audio[n] > 0) ++count;
+      return count;
+    };
+    struct Input { MidiEvent event{}; bool pending = false; } midi;
+    MidiBackend backend{}; backend.userdata = &midi;
+    backend.pollInput = [](void* data, MidiEvent* event) {
+      auto& input = *static_cast<Input*>(data);
+      if (!input.pending) return 0;
+      *event = input.event; input.pending = false; return 1;
+    };
+    backend.scheduleOutput = [](void*, const MidiEvent*, uint64_t) {};
+    midiRouterSetBackend(&backend); appSettings.midiAutoChannel = 1;
+    auto send = [&](uint8_t type, uint8_t note, uint8_t velocity, uint8_t channel = 0) {
+      midi.event = {midiRouterNowMicros(), type, channel, note, velocity}; midi.pending = true;
+      appOnEvent({MainLoopEvent::midiInput});
+    };
+    MainLoopEventData rec{}; rec.type = MainLoopEvent::keyDown;
+    rec.data.input = {InputDeviceType::logical, keyMotionRecord}; appOnEvent(rec);
+    require(chipnomadMotionMode() == 1, "REC enabled during browser audition");
+    const auto files = fs::absolute(fs::path(output) / "midi-browser-fixtures");
+    require(!fs::exists(files), "browser fixture directory is isolated");
+    fs::create_directories(files / "folder");
+    std::vector<int16_t> pcm(32768);
+    for (size_t n = 0; n < pcm.size(); ++n) pcm[n] = int16_t(3000 * sin(n * 6.283185307179586 / 256));
+    InstrumentSample sample{}; sample.data = pcm.data(); sample.frameCount = pcm.size();
+    sample.sampleRate = 48000; sample.channels = 1;
+    char error[128];
+    require(!sampleSaveWav16(&sample, (files / "a.wav").string().c_str(), error, sizeof(error)), "browser PCM fixture");
+    require(!sampleSaveWav16(&sample, (files / "b.wav").string().c_str(), error, sizeof(error)), "second browser PCM fixture");
+    snprintf(appSettings.samplePath, sizeof(appSettings.samplePath), "%s", files.string().c_str());
+    snprintf(appSettings.scwfPath, sizeof(appSettings.scwfPath), "%s", files.string().c_str());
+    snprintf(appSettings.srWavetablePath, sizeof(appSettings.srWavetablePath), "%s", files.string().c_str());
+    auto checkUnchanged = [&](const Project& before) {
+      require(!memcmp(&before, &p, sizeof(Project)) && !projectModified,
+        "audition never changes instruments phrases or dirty state even with REC");
+      require(!chipnomadGetPlaybackStatus(chipnomadState)->transportPlaying,
+        "browser audition leaves sequencer stopped");
+    };
+    for (auto type : {InstrumentType::Sample, InstrumentType::AYSample, InstrumentType::SCWF, InstrumentType::BYOWTBL}) {
+      printf("Checking WAV browser engine %d\n", int(type));
+      if (type == InstrumentType::SCWF) {
+        sample.frameCount = 2048;
+        for (size_t n = 0; n < sample.frameCount; ++n)
+          pcm[n] = int16_t(3000 * sin(n * 6.283185307179586 / sample.frameCount));
+        require(!sampleSaveWav16(&sample, (files / "a.wav").string().c_str(), error, sizeof(error)), "single-cycle fixture");
+        require(!sampleSaveWav16(&sample, (files / "b.wav").string().c_str(), error, sizeof(error)), "second single-cycle fixture");
+      }
+      getInstrumentFunctions(p.instruments[0].type).free(&p.instruments[0]);
+      getInstrumentFunctions(type).init(&p.instruments[0]);
+      chipnomadInitChips(chipnomadState, 48000, nullptr); render(1);
+      screenSetup(&screenInstrument, 0); appDraw();
+      auto before = std::make_unique<Project>(p); projectModified = 0;
+      if (type == InstrumentType::AYSample) screenInstrumentAYSample.onEdit(0, 3, CellEditAction::tap);
+      else {
+        ScreenData* editor = type == InstrumentType::Sample ? &screenInstrumentSample :
+          type == InstrumentType::SCWF ? &screenInstrumentSCWF : &screenInstrumentBYOWTBL;
+        editor->cursorCol = 0; editor->cursorRow = 3;
+        editor->onInput(1, keyEdit, 1); editor->onInput(0, 0, 1);
+      }
+      appDraw(); require(fileBrowserHasMidiPreview(), "actual WAV picker enables Auto MIDI");
+      // Folders are sorted first. They must never play the previous candidate.
+      send(0x90, 48, 100); require(energy(render(4)) == 0, "folder has no preview");
+      send(0x80, 48, 0); key(1, keyDown); key(1, keyDown);
+      send(0x90, 48, 100);
+      const auto low = render(4);
+      require(energy(low) > 1, "highlighted WAV is audible without loading");
+      send(0x80, 48, 0); render(48);
+      require(energy(render(4)) < .1, "WAV audition Note Off reaches silence");
+      send(0x90, 60, 100);
+      const auto high = render(4);
+      require(energy(high) > 1, "second WAV pitch is audible");
+      if (type == InstrumentType::Sample || type == InstrumentType::SCWF || type == InstrumentType::BYOWTBL) {
+        printf("browser type %d pitch crossings %d -> %d\n", int(type), crossings(low), crossings(high));
+        require(crossings(high) > crossings(low) * 1.7 && crossings(high) < crossings(low) * 2.3 + 2,
+          "MIDI octave changes actual preview pitch");
+      }
+      send(0x80, 60, 0); render(48);
+      send(0x90, 48, 35);
+      require(energy(render(4)) < energy(low) * .75, "WAV audition responds to MIDI velocity");
+      send(0x80, 48, 0); render(48);
+      key(1, keyPlay);
+      require(energy(render(1)) > 1, "holding PLAY auditions the highlighted WAV");
+      key(1, keyPlay | keyDown);
+      require(energy(render(1)) > 1, "PLAY+Down auditions the next WAV");
+      key(1, keyPlay | keyDown);
+      render(16); // Let the output DC filter settle.
+      require(energy(render(1)) < .1, "PLAY+Down wrapping to a folder stops the WAV");
+      key(1, keyPlay | keyUp);
+      require(energy(render(1)) > 1, "PLAY+Up from a folder auditions a WAV");
+      key(0, keyUp);
+      render(16);
+      require(energy(render(1)) < .1, "releasing PLAY while Up is held stops the WAV");
+      key(0, 0);
+      key(1, keyPlay);
+      send(0x90, 48, 100);
+      require(energy(render(4)) > 1, "MIDI reloads candidate after PLAY preview");
+      key(0, 0);
+      send(0x80, 48, 0); render(48);
+      key(1, keyUp);
+      key(1, keyDown); send(0x90, 48, 100);
+      require(energy(render(4)) > 1, "moving to next WAV prepares new candidate");
+      key(1, keyOpt); key(0, 0);
+      render(16);
+      require(energy(render(4)) < .1, "leaving WAV picker stops audition");
+      send(0x80, 48, 0); checkUnchanged(*before);
+    }
+    for (auto type : {InstrumentType::OPL2, InstrumentType::OPLL}) {
+      getInstrumentFunctions(p.instruments[0].type).free(&p.instruments[0]);
+      getInstrumentFunctions(type).init(&p.instruments[0]);
+      chipnomadInitChips(chipnomadState, 48000, nullptr); render(1);
+      screenSetup(&screenInstrument, 0); appDraw();
+      projectModified = 0; auto before = std::make_unique<Project>(p);
+      if (type == InstrumentType::OPL2) screenInstrumentOPL.onEdit(0, 4, CellEditAction::tap);
+      else {
+        screenInstrumentOPLL.cursorRow = 3;
+        screenInstrumentOPLL.onInput(1, keyEdit, 1); screenInstrumentOPLL.onInput(0, 0, 1);
+      }
+      appDraw(); require(selectionPopupHasMidiPreview(), "actual FM preset picker enables MIDI");
+      if (type == InstrumentType::OPL2) key(1, keyRight);
+      send(0x90, 60, 100); require(energy(render(12)) > 1, "uncommitted FM candidate is audible");
+      send(0x80, 60, 0); render(200);
+      require(energy(render(4)) < .1, "FM preset responds to Note Off");
+      key(1, keyDown); send(0x90, 64, 80);
+      require(energy(render(12)) > 1, "next highlighted FM candidate is audible");
+      key(1, keyOpt); key(0, 0); send(0x80, 64, 0);
+      render(16);
+      require(energy(render(4)) < .1, "leaving FM picker stops preview");
+      checkUnchanged(*before);
+    }
+    UserPresets userLibrary;
+    require(setupUserPresetLibrary(userLibrary, InstrumentType::OPLL), "USER library path");
+    fs::create_directories(userLibrary.rootPath());
+    const auto userFile = fs::path(userLibrary.rootPath()) / "__midi_ui_audition.cni";
+    require(!fs::exists(userFile), "USER audition fixture is isolated");
+    p.instruments[0].chip.opll.program = 1;
+    require(!instrumentSave(&p, userFile.string().c_str(), 0), "USER audition preset saved");
+    std::string userError;
+    require(userLibrary.refresh(userError), "USER audition fixture indexed");
+    bool foundUser = false;
+    for (size_t n = 0; n < userLibrary.items().size(); ++n)
+      if (userLibrary.items()[n].path == userFile.filename().string()) {
+        rememberUserPreset(userLibrary.reference(n)); foundUser = true;
+      }
+    require(foundUser, "USER audition fixture located");
+    projectModified = 0;
+    {
+      auto before = std::make_unique<Project>(p);
+      openUserPresetBrowser(); appDraw();
+      require(selectionPopupHasMidiPreview(), "USER preset popup enables MIDI");
+      send(0x90, 60, 100);
+      require(energy(render(12)) > 1, "USER preset preview retains its loaded project");
+      send(0x80, 60, 0); render(200);
+      require(energy(render(4)) < .1, "USER preset Note Off releases audio");
+      key(1, keyOpt); key(0, 0);
+      checkUnchanged(*before);
+    }
+    fs::remove(userFile);
+    getInstrumentFunctions(p.instruments[0].type).free(&p.instruments[0]);
+    getInstrumentFunctions(InstrumentType::SoundFont).init(&p.instruments[0]);
+    chipnomadInitChips(chipnomadState, 48000, nullptr); render(1);
+    const auto bankRoot = files / "banks";
+    fs::create_directory(bankRoot);
+    for (const char* name : {"tone.sf2", "layers.sfz", "tone.exs", "tone.wav"})
+      fs::copy_file(fs::path("..") / ".." / "tests" / "fixtures" / "soundbanks" / name, bankRoot / name);
+    _putenv_s("CHOOCHOO_SOUNDBANKS", bankRoot.string().c_str());
+    soundbankShutdown();
+    auto waitBank = [&] {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      while (soundbankBusy() && std::chrono::steady_clock::now() < deadline) {
+        soundbankPoll(); std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      require(!soundbankBusy(), "bank audition preparation completes");
+    };
+    projectModified = 0; auto before = std::make_unique<Project>(p);
+    soundbankRescan(); waitBank();
+    screenSetup(&screenInstrument, 0); appDraw();
+    screenInstrumentSoundFont.cursorCol = 0; screenInstrumentSoundFont.cursorRow = 4;
+    screenInstrumentSoundFont.onInput(1, keyEdit, 1); screenInstrumentSoundFont.onInput(0, 0, 1);
+    appDraw(); require(selectionPopupHasMidiPreview(), "actual bank picker enables MIDI");
+    key(1, keyRight);
+    send(0x90, 60, 100); send(0x80, 60, 0);
+    waitBank(); appDraw();
+    require(energy(render(4)) == 0, "bank popup cancels pending note before decoding completes");
+    send(0x90, 60, 100); appDraw();
+    require(energy(render(12)) > 1, "bank popup auditions uncommitted highlighted preset");
+    require(chipnomadQueuePlaybackStartPhrase(chipnomadState, 0, 0, 0, 1), "start transport during bank audition");
+    render(4);
+    require(chipnomadGetPlaybackStatus(chipnomadState)->transportPlaying, "transport started before cancel check");
+    appDraw(); render(16);
+    require(energy(render(4)) < .1, "starting transport cancels active bank preview");
+    send(0x90, 64, 100);
+    require(strstr(screenGetActiveMessage(), "Stop song to audition") != nullptr &&
+      energy(render(4)) < .1, "browser Auto notes are blocked during playback");
+    send(0x80, 64, 0); send(0x80, 60, 0);
+    chipnomadQueuePlaybackStop(chipnomadState); render(4);
+    require(!chipnomadGetPlaybackStatus(chipnomadState)->transportPlaying, "transport stopped before re-audition");
+    appDraw();
+    send(0x90, 60, 100);
+    require(energy(render(12)) > 1, "audition can prepare again after transport stops");
+    key(1, keyOpt); key(0, 0); send(0x80, 60, 0);
+    render(16);
+    require(energy(render(4)) < .1, "leaving bank popup stops audition");
+    checkUnchanged(*before);
+    for (auto bank : {"tone.sf2", "layers.sfz", "tone.exs"}) {
+      uint32_t handle = 0;
+      const char* preset = !strcmp(bank, "tone.sf2") ? "0:0" : !strcmp(bank, "layers.sfz") ? "sfz" : "exs";
+      require(soundbankPreparePreview(bank, preset, &handle) == 0, "unloaded bank prepares asynchronously");
+      waitBank();
+      require(soundbankPreparePreview(bank, preset, &handle) == 1 && handle, "bank audition publishes temporary handle");
+      Instrument patch = p.instruments[0]; patch.chip.soundfont.prepared = handle;
+      require(!audioManager.preparePreviewInstrument(&p, 0, &patch), "bank preview engine prepared");
+      audioManager.previewMidiNote(48, 100);
+      require(energy(render(12)) > 1, "SF2 SFZ EXS preview renders actual audio");
+      audioManager.previewMidiNote(0, 0); render(200);
+      require(energy(render(4)) < .1, "bank preview honors Note Off");
+      audioManager.stopSamplePreview(); checkUnchanged(*before);
+    }
+    soundbankShutdown(); _putenv_s("CHOOCHOO_SOUNDBANKS", "");
+    rec.type = MainLoopEvent::keyUp; appOnEvent(rec);
+    midiRouterSetBackend(nullptr); audioManager.stop();
+    for (const auto& entry : fs::directory_iterator(bankRoot)) {
+      require(entry.is_regular_file(), "bank fixtures contain only generated files");
+      fs::remove(entry.path());
+    }
+    fs::remove(bankRoot);
+    fs::remove(files / "a.wav"); fs::remove(files / "b.wav"); fs::remove(files / "folder"); fs::remove(files);
+    chipnomadDestroy(chipnomadState); gfxCleanup(); SDL_Quit();
+    printf("MIDI browser audio/UI passed: WAV, AY, SCWF, wavetable, FM, SF2/SFZ/EXS, pitch, velocity, release, cancellation, REC safety\n");
+    return 0;
+  }
+#endif
+  if(argc==3 && (!strcmp(argv[2],"--midi-recording-only") || !strcmp(argv[2],"--midi-step-undo-only"))) {
+    screensInitAll(); waveformDisplayInit(); monitorDisplayInit();
+    projectInitAY(&chipnomadState->project);
+    auto& p = chipnomadState->project;
+    getInstrumentFunctions(InstrumentType::AY1).init(&p.instruments[0]);
+    p.song[0][0] = 0;
+    p.chains[0].rows[0].phrase = 0;
+    phraseClear(&p.phrases[0]);
+    *pSongRow = *pSongTrack = *pChainRow = 0;
+    cInstrument = 0;
+    chipnomadInitChips(chipnomadState, 48000, nullptr);
+    require(chipnomadQueueProjectRefresh(chipnomadState), "MIDI fixture snapshot");
+    float audio[4096]{};
+    chipnomadRender(chipnomadState, audio, 2048);
+    screenSetup(&screenPhrase, 0);
+    for (int i = 0; i < 5; ++i) { key(1, keyDown); key(0, 0); }
+    appSettings.midiAutoChannel = 1;
+    struct Input { MidiEvent event{}; bool pending = false; } midi;
+    MidiBackend backend{};
+    backend.userdata = &midi;
+    backend.pollInput = [](void* data, MidiEvent* event) {
+      auto& input = *static_cast<Input*>(data);
+      if (!input.pending) return 0;
+      *event = input.event; input.pending = false; return 1;
+    };
+    backend.scheduleOutput = [](void*, const MidiEvent*, uint64_t) {};
+    midiRouterSetBackend(&backend);
+    MainLoopEventData rec{};
+    rec.type = MainLoopEvent::keyDown;
+    rec.data.input = {InputDeviceType::logical, keyMotionRecord};
+    appOnEvent(rec);
+    require(chipnomadMotionMode() == 1, "REC active at stop");
+    auto send = [&](uint8_t type, uint8_t note, uint8_t velocity, uint8_t channel = 0) {
+      midi.event = {midiRouterNowMicros(), type, channel, note, velocity};
+      midi.pending = true;
+      appOnEvent({MainLoopEvent::tick});
+      chipnomadRender(chipnomadState, audio, 2048);
+    };
+    send(0x90, 60, 100);
+    require(p.phrases[0].rows[5].note == 48, "stopped MIDI writes at cursor row 5");
+    send(0x80, 60, 0);
+    require(p.phrases[0].rows[6].note == EMPTY_VALUE_8, "stopped release does not consume step");
+    send(0x90, 64, 90);
+    require(p.phrases[0].rows[6].note == 52, "next stopped MIDI advances one row");
+    send(0x80, 64, 0);
+    if (!strcmp(argv[2], "--midi-step-undo-only")) {
+      rec.type = MainLoopEvent::keyUp; appOnEvent(rec);
+      require(editHistoryUndo(), "step MIDI note can be undone");
+      require(p.phrases[0].rows[6].note == EMPTY_VALUE_8 && p.phrases[0].rows[5].note == 48,
+        "step MIDI undo preserves the previous note");
+      require(editHistoryRedo() && p.phrases[0].rows[6].note == 52, "step MIDI note can be redone");
+      midiRouterSetBackend(nullptr);
+      editHistoryClear(); chipnomadDestroy(chipnomadState); gfxCleanup(); SDL_Quit();
+      printf("Stopped MIDI step undo and redo passed\n");
+      return 0;
+    }
+    chipnomadQueuePlaybackStop(chipnomadState);
+    require(chipnomadQueuePlaybackStartSong(chipnomadState, 0, 0, 1), "start before stopping");
+    chipnomadRender(chipnomadState, audio, 2048);
+    require(chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].mode == PlaybackMode::song,
+      "song started before stop regression");
+    chipnomadQueuePlaybackStop(chipnomadState);
+    chipnomadRender(chipnomadState, audio, 2048);
+    require(!chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "song stopped before step input");
+    send(0x90, 67, 80);
+    require(p.phrases[0].rows[7].note == 55, "step entry still works after song stop");
+    send(0x80, 67, 0);
+    send(0x90, 72, 80, 2);
+    require(p.phrases[0].rows[8].note == EMPTY_VALUE_8, "dedicated channel only auditions when stopped");
+    require(strstr(screenGetActiveMessage(), "CH03, Auto is 01") != nullptr,
+      "stopped REC reports actual incoming channel and configured Auto Channel");
+    send(0x80, 72, 0, 2);
+    appSettings.midiAutoChannel = 3;
+    send(0x90, 72, 80, 2);
+    require(p.phrases[0].rows[8].note == 60, "matching Auto Channel enables stopped recording");
+    send(0x80, 72, 0, 2);
+    rec.type = MainLoopEvent::keyUp; appOnEvent(rec);
+    for (int track = 0; track < 2; ++track) {
+      p.song[0][track] = track;
+      p.chains[track].rows[0].phrase = track;
+      p.phrases[track].rows[0] = p.phrases[0].rows[5];
+      p.phrases[track].rows[0].fx[0] = {fxPAN, 80};
+      p.phrases[track].rows[0].fx[2] = {fxDEL, 2};
+    }
+    require(chipnomadQueueProjectRefresh(chipnomadState), "erase fixture snapshot");
+    rec.type = MainLoopEvent::keyDown;
+    rec.data.input.code = keyMotionErase;
+    appOnEvent(rec);
+    require(chipnomadMotionMode() == 2, "MOTION ERASE active");
+    chipnomadQueuePlaybackStop(chipnomadState);
+    require(chipnomadQueuePlaybackStartSong(chipnomadState, 0, 0, 1), "start erase song");
+    chipnomadRender(chipnomadState, audio, 2048);
+    appOnEvent({MainLoopEvent::tick});
+    const auto& preserved = p.phrases[0].rows[0];
+    require(preserved.note == 48 && preserved.instrument == p.phrases[0].rows[5].instrument &&
+      preserved.volume == 100, "motion erase preserves note fields without stick mappings");
+    require(preserved.fx[0].command == fxPAN && preserved.fx[2].command == fxDEL &&
+      preserved.fx[2].value == 2, "motion erase preserves unrelated FX and MIDI timing");
+    require(p.phrases[1].rows[0].note == 48, "erase leaves neighboring track untouched");
+    rec.type = MainLoopEvent::keyUp; appOnEvent(rec);
+    chipnomadQueuePlaybackStop(chipnomadState);
+    chipnomadRender(chipnomadState, audio, 2048);
+    for (auto& row : p.song) for (auto& cell : row) cell = EMPTY_VALUE_16;
+    p.song[0][0] = 0;
+    p.phrases[0].rows[0].instrument = 0;
+    getInstrumentFunctions(InstrumentType::Braids).init(&p.instruments[1]);
+    getInstrumentFunctions(InstrumentType::MME).init(&p.instruments[2]);
+    for (auto* envelope : {static_cast<InstrumentVoicePostSettings*>(&p.instruments[1].chip.braids),
+                           static_cast<InstrumentVoicePostSettings*>(&p.instruments[2].chip.mme)}) {
+      envelope->attack = envelope->decay = 0;
+      envelope->sustain = 255; envelope->release = 16;
+    }
+    appSettings.midiAutoChannel = 1;
+    chipnomadInitChips(chipnomadState, 48000, nullptr);
+    screenSetup(&screenInstrument, 0);
+    send(0x90, 60, 100); send(0x80, 60, 0);
+    key(1, keyOpt | keyRight); key(0, 0);
+    require(cInstrument == 1, "actual instrument navigation selects Braids");
+    send(0x90, 60, 100);
+    require(chipnomadState->playbackState.tracks[0].note.instrument == 1,
+      "stopped Auto follows actual Instrument navigation");
+    require(chipnomadState->braidsVoices[0][0]->envelopeLevel() > .5f, "Braids audition sustains");
+    send(0x80, 60, 0);
+    for (int i = 0; i < 4; ++i) chipnomadRender(chipnomadState, audio, 2048);
+    require(chipnomadState->braidsVoices[0][0]->envelopeLevel() == 0,
+      "Braids audition MIDI release reaches ADSR with REC off");
+    key(1, keyOpt | keyRight); key(0, 0);
+    send(0x90, 60, 100);
+    require(chipnomadState->playbackState.tracks[0].note.instrument == 2, "stopped Auto follows MME selection");
+    send(0x80, 60, 0);
+    for (int i = 0; i < 4; ++i) chipnomadRender(chipnomadState, audio, 2048);
+    require(chipnomadState->mmeVoices[0][0]->envelopeLevel() == 0, "MME audition MIDI release reaches ADSR");
+    screenSetup(&screenPhrase, 0);
+    send(0x90, 60, 100);
+    require(chipnomadState->playbackState.tracks[0].note.instrument == 0,
+      "stopped Auto follows actual Phrase navigation");
+    require(!chipnomadGetPlaybackStatus(chipnomadState)->transportPlaying &&
+      chipnomadGetPlaybackStatus(chipnomadState)->midiClockTicks == 0, "audition never advances the transport counter");
+    send(0x80, 60, 0);
+    midiRouterSetBackend(nullptr);
+    chipnomadDestroy(chipnomadState); gfxCleanup(); SDL_Quit();
+    printf("MIDI production UI passed: recording, actual navigation, Braids/MME release, counter and erase\n");
+    return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--bass808-only")) {
+    screensInitAll();waveformDisplayInit();monitorDisplayInit();cInstrument=0;
+    Instrument& instrument=prepareHomepageInstrument(InstrumentType::Bass808,"Fatty UI check");
+    auto& bass=instrument.chip.bass808;
+    bass.subWaveform=3;bass.subLevel=176;bass.drive=112;bass.glide=68;
+    bass.filterCutoffHz=2345;bass.filterResonance=198;
+    chipnomadInitChips(chipnomadState,48000,nullptr);
+    require(chipnomadReserveRenderBuffers(chipnomadState,512)==0,"Fatty UI render buffers");
+    require(chipnomadQueueProjectRefresh(chipnomadState),"Fatty UI project snapshot");
+    require(chipnomadQueuePlaybackPreviewNote(chipnomadState,0,48,0),"Fatty UI preview note");
+    std::vector<float> audio(1024);
+    require(chipnomadRender(chipnomadState,audio.data(),512)==512,"Fatty UI live controls");
+    const PlaybackTrackState& track=chipnomadGetPlaybackStatus(chipnomadState)->tracks[0];
+    require(track.liveInstrument==0&&track.liveControls[liveSource2]>0&&track.liveControls[liveCutoff]>0,
+            "Fatty publishes macro and filter live values");
+    require(track.liveControls[liveSource3]==bass.subLevel&&track.liveControls[liveSource4]==bass.drive&&
+            track.liveControls[liveSource5]==bass.glide,"Fatty live values match their numeric fields");
+    int col=-1,row=-1;
+    require(!instrumentBass808LiveCell(liveSource1,&col,&row)&&
+            !instrumentBass808LiveCell(liveSource2,&col,&row),"Fatty picker controls have no bars");
+    require(instrumentBass808LiveCell(liveSource3,&col,&row)&&col==0&&row==5,"Fatty SubLvl live cell");
+    require(instrumentBass808LiveCell(liveSource4,&col,&row)&&col==0&&row==6,"Fatty Drive live cell");
+    require(instrumentBass808LiveCell(liveSource5,&col,&row)&&col==0&&row==7,"Fatty Glide live cell");
+    screenSetup(&screenInstrument,0);
+    screenDraw();
+    for(int mode : {2,0}) {
+      bass.envelopeMode=mode;
+      screenInstrumentBass808.cursorCol=1;screenInstrumentBass808.cursorRow=4;
+      const auto subBefore=bass.subWaveform;
+      const auto filterBefore=bass.filterCharacter;
+      key(1,keyEdit);key(1,keyEdit|keyRight);key(0,0);
+      require(bass.filterCharacter==filterBefore+1&&bass.subWaveform==subBefore,
+              "Fatty filter type keyboard edit never changes SUB");
+      key(1,keyEdit);key(1,keyEdit|keyLeft);key(0,0);
+      require(bass.filterCharacter==filterBefore&&bass.subWaveform==subBefore,
+              "Fatty filter type keyboard decrease leaves SUB unchanged");
+      screenInstrumentBass808.cursorCol=0;
+      key(1,keyEdit);key(1,keyEdit|keyRight);key(0,0);
+      require(bass.subWaveform==(subBefore+1)%5&&bass.filterCharacter==filterBefore,
+              "Fatty SUB keyboard edit still changes only SUB");
+      key(1,keyEdit);key(1,keyEdit|keyLeft);key(0,0);
+      require(bass.subWaveform==subBefore&&bass.filterCharacter==filterBefore,
+              "Fatty SUB keyboard decrease leaves filter unchanged");
+    }
+    bass.envelopeMode=2;
+    require(screenInstrumentBass808.getColumnCount(8)==2,"Fatty resonance column is reachable");
+    require(screenInstrumentBass808.getColumnCount(9)==5,"Fatty VCA ADSR has five fields");
+    screenInstrumentBass808.cursorCol=1;screenInstrumentBass808.cursorRow=8;
+    screenFullRedraw(&screenInstrumentBass808);capture("fatty-vca-filter");
+    const auto vcaResonance=bass.filterResonance;
+    require(screenInstrumentBass808.onEdit(1,8,CellEditAction::increase)&&bass.filterResonance!=vcaResonance,
+            "Fatty VCA resonance edits the filter");
+    screenInstrumentBass808.cursorCol=0;screenInstrumentBass808.cursorRow=8;
+    require(screenInstrumentBass808.onEdit(0,8,CellEditAction::increase)&&bass.envelopeMode==0,
+            "Fatty switches from VCA to TRIG through the editor");
+    require(screenInstrumentBass808.getColumnCount(8)==2&&screenInstrumentBass808.getColumnCount(9)==2,
+            "Fatty TRIG exposes filter resonance and LPG fields");
+    screenInstrumentBass808.cursorCol=1;screenInstrumentBass808.cursorRow=8;
+    screenFullRedraw(&screenInstrumentBass808);capture("fatty-trig-filter");
+    const auto trigResonance=bass.filterResonance;
+    require(screenInstrumentBass808.onEdit(1,8,CellEditAction::increase)&&bass.filterResonance!=trigResonance,
+            "Fatty TRIG resonance edits the filter, not an envelope macro");
+    bass.attack=255;
+    screenFullRedraw(&screenInstrumentBass808);appDraw();
+    const auto longAttackPixels=framePixels();
+    bass.attack=0;
+    screenFullRedraw(&screenInstrumentBass808);appDraw();
+    const auto zeroAttackPixels=framePixels();
+    for(int y=(15+gfxGetContentRowOffset())*gfxGetCharHeight();
+        y<(16+gfxGetContentRowOffset())*gfxGetCharHeight();++y)
+      for(int x=6*gfxGetCharWidth();x<23*gfxGetCharWidth();++x)
+        require(longAttackPixels[y*640+x]==zeroAttackPixels[y*640+x],
+                "Fatty TRIG live preview never draws the inactive VCA attack");
+    printf("Fatty VCA/TRIG filter navigation, live controls and field rendering passed\n");
+    chipnomadDestroy(chipnomadState);gfxCleanup();SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--live-queue-only")) {
+    auto& p = chipnomadState->project;
+    projectFree(&p); projectInitAY(&p);
+    p.tracksCount = 3; p.tickRate = 100;
+    for(auto& speed:p.grooves[0].speed) speed = 1;
+    p.chains[0].rows[0].phrase = p.chains[0].rows[1].phrase = 0;
+    for(int t=0;t<3;++t) p.song[0][t] = 0;
+    chipnomadInitChips(chipnomadState,48000,nullptr);
+    screensInitAll(); waveformDisplayInit(); monitorDisplayInit(); backgroundInit();
+    screenSetup(&screenSong,-1);
+    screenSong.onInput(1,keyOpt,1); screenSong.onInput(0,0,1);
+    screenSong.onInput(1,keyOpt,2); screenSong.onInput(0,0,2);
+    screenSong.onInput(1,keyPlay,1); screenSong.onInput(0,0,1);
+    std::vector<float> audio(480*2);
+    chipnomadRender(chipnomadState,audio.data(),480);
+    require(chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].mode==PlaybackMode::live,"first live launch");
+    *pSongTrack=1;
+    screenSong.onInput(1,keyPlay,1); screenSong.onInput(0,0,1);
+    chipnomadRender(chipnomadState,audio.data(),480);
+    auto& playback=chipnomadState->playbackState;
+    require(playback.tracks[1].mode==PlaybackMode::stopped &&
+      playback.tracks[1].queue.liveAction==LiveQueueAction::normal,"real Song PLAY queues stopped track");
+    playback.tracks[0].phraseRow=15; playback.tracks[0].chainRow=1;
+    chipnomadRender(chipnomadState,audio.data(),480);
+    require(playback.tracks[1].mode==PlaybackMode::live && playback.tracks[1].phraseRow==0,"live launch at chain boundary");
+    *pSongTrack=2;
+    screenSong.onInput(1,keyPlay,1); screenSong.onInput(0,0,1);
+    chipnomadRender(chipnomadState,audio.data(),480);
+    screenSong.onInput(1,keyPlay,2); screenSong.onInput(0,0,2);
+    playback.tracks[0].phraseRow=15; playback.tracks[0].chainRow=0;
+    chipnomadRender(chipnomadState,audio.data(),480);
+    require(playback.tracks[2].mode==PlaybackMode::live && playback.tracks[2].phraseRow==0,"real Song urgent launch at phrase boundary");
+    capture("live-queued-launch");
+    chipnomadDestroy(chipnomadState); chipnomadState=nullptr; gfxCleanup();
+    printf("Live Song input: stopped-track queue, chain launch and urgent phrase launch passed\n");
+    return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--eq-presets-only")) {
+    screensInitAll();waveformDisplayInit();monitorDisplayInit();backgroundInit();
+    projectCreateNewFromScreen(&screenSong);appDraw();
+    auto& project=chipnomadState->project;
+    require(instrumentEQIsDefault(project.masterEQ),"NEW master stays flat");
+    for(int bank=0;bank<PROJECT_EQ_BANKS;++bank)
+      require(instrumentEQAudible(project.eqBanks[bank])==(bank>=0x01&&bank<=0x14),
+              "NEW presets only occupy 01-14");
+    for(const auto& instrument:project.instruments)
+      require(instrument.eq==EMPTY_VALUE_8,"NEW assigns no EQ");
+    prepareHomepageInstrument(InstrumentType::Braids,"EQ test");
+    project.instruments[0].eq=0x00;
+    getInstrumentFunctions(InstrumentType::Braids).init(&project.instruments[1]);
+    project.instruments[1].eq=0x00;
+    screenSetup(&screenInstrumentEQ,0x00);appDraw();
+    key(1,keyOpt|keyRight);key(0,0);
+    require(project.instruments[0].eq==0x00,"OPT right outside EQ number does not browse");
+    key(1,keyUp);key(0,0);
+    for(int bank=0x01;bank<=0x14;++bank) {
+      key(1,keyEdit);key(1,keyEdit|keyRight);key(0,0);
+      require(currentScreen==&screenInstrumentEQ&&project.instruments[0].eq==bank,
+              "EDIT right browses and assigns EQ without leaving screen");
+      require(project.instruments[1].eq==0x00,"browsing leaves shared instrument alone");
+      char name[64];snprintf(name,sizeof(name),"eq-preset-%02x",bank);capture(name);
+    }
+    key(1,keyEdit);key(1,keyEdit|keyLeft);key(0,0);
+    require(project.instruments[0].eq==0x13,"EDIT left selects previous EQ");
+    key(1,keyEdit);key(1,keyEdit|keyRight);key(0,0);
+    require(project.instruments[0].eq==0x14,"EDIT right also changes EQ number");
+    key(1,keyEdit);key(1,keyEdit|keyLeft);key(0,0);
+    key(1,keyDown);key(0,0);
+    key(1,keyEdit|keyUp);key(0,0);
+    require(project.eqBanks[0x13].bands[0].q==44,"DOWN returns from EQ number to editable Band");
+    key(1,keyUp);key(0,0);
+    key(1,keyOpt);appDraw();
+    require(currentScreen==&screenInstrument,"OPT immediately exits from EQ number");
+    printf("NEW EQ presets 01-14: neutral master, no assigned instruments and twenty EQ screens passed\n");
+    appCleanup();gfxCleanup();SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--modulation-transfer-only")) {
+    screensInitAll();waveformDisplayInit();monitorDisplayInit();backgroundInit();
+    *pSongRow=*pChainRow=*pSongTrack=0;
+    auto& project=chipnomadState->project;
+    auto verify=[](const Instrument& before,const Instrument& after) {
+      Instrument expected=after;
+      instrumentTransferModulations(&before,&expected);
+      require(!std::memcmp(expected.modulation,after.modulation,sizeof(after.modulation)),
+              "UI applies full modulation transfer");
+    };
+    auto prepare=[&]() -> Instrument& {
+      auto& instrument=prepareHomepageInstrument(InstrumentType::Braids,"Transfer");
+      instrument.modulation[0]={ModulationType::ADSR,5,-70,11,22,180,44,55};
+      instrument.modulation[1]={ModulationType::SLFO,3,80,9,1,100,4,187};
+      instrument.modulation[2]={ModulationType::StickRate,4,-90,3,24,0,0,0};
+      instrument.modulation[3]={ModulationType::Sequence,
+        uint8_t(getInstrumentFunctions(instrument.type).modDestinationsCount+1+genericModFirstInsert+9),
+        110,uint8_t(SequenceSource::tranceGate),0,17,249,64};
+      screenSetup(&screenInstrument,0);appDraw();
+      return instrument;
+    };
+    for(int header:{0,1}) {
+      appSettings.persistentWaveform=header;
+      Instrument before=prepare();
+      require(instrumentCommonOnEdit(0,0,CellEditAction::increase),"direct type change");
+      appDraw();
+      require(project.instruments[0].type==InstrumentType::Plaits,"direct change selects Plaits");
+      verify(before,project.instruments[0]);
+      require(project.instruments[0].modulation[0].destination==7,"direct change retains Cutoff");
+      require(project.instruments[0].modulation[1].destination==3,"direct change follows macro rank");
+      require(std::strstr(screenGetActiveMessage(),"modulation target")!=nullptr,"adjusted targets reported");
+      capture(header?"modulation-transfer-direct-header-on":"modulation-transfer-direct-header-off");
+      before=prepare();
+      tapEdit();
+      require(currentScreen==&screenSelectionPopup,"type popup");
+      key(1,keyRight);
+      for(int step=0;step<3;++step)key(1,keyDown);
+      tapEdit();
+      require(currentScreen==&screenInstrument&&project.instruments[0].type==InstrumentType::MME,
+              "popup selects MME");
+      verify(before,project.instruments[0]);
+      require(project.instruments[0].modulation[0].destination==9,"popup retains Cutoff");
+      require(project.instruments[0].modulation[2].destination==4,"popup follows second macro");
+      screenSetup(&screenModulation,0);appDraw();
+      capture(header?"modulation-transfer-popup-header-on":"modulation-transfer-popup-header-off");
+    }
+    const Instrument saved=project.instruments[0];
+    const char* path="modulation-transfer-test.cni";
+    require(instrumentSave(&project,path,0)==0,"save transferred modulation");
+    getInstrumentFunctions(InstrumentType::Sintered).init(&project.instruments[0]);
+    require(instrumentLoad(&project,path,0)==0,"load transferred modulation");
+    require(!std::memcmp(saved.modulation,project.instruments[0].modulation,sizeof(saved.modulation)),
+            "CNI loads its own full modulation, not current engine modulation");
+    require(std::remove(path)==0,"remove temporary instrument");
+    prepare();
+    chipnomadInitChips(chipnomadState,48000,nullptr);
+    chipnomadReserveRenderBuffers(chipnomadState,512);
+    project.tracksCount=1;project.song[0][0]=0;
+    chainClear(&project.chains[0]);project.chains[0].rows[0].phrase=0;
+    phraseClear(&project.phrases[0]);
+    project.phrases[0].rows[0].note=36;project.phrases[0].rows[0].instrument=0;
+    require(chipnomadQueueProjectRefresh(chipnomadState),"refresh playback fixture");
+    require(chipnomadQueuePlaybackStartSong(chipnomadState,0,0,1),"start playback");
+    std::vector<float> audio(1024);
+    require(chipnomadRender(chipnomadState,audio.data(),512)==512,"render old engine");
+    require(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying,"playing before switch");
+    const Instrument before=project.instruments[0];
+    require(instrumentCommonOnEdit(0,0,CellEditAction::increase),"live type change");
+    appDraw();verify(before,project.instruments[0]);
+    require(chipnomadQueueProjectRefresh(chipnomadState),"publish switched instrument");
+    for(int block=0;block<16;++block) {
+      require(chipnomadRender(chipnomadState,audio.data(),512)==512,"render switched engine");
+      for(float value:audio)require(std::isfinite(value),"finite live-switch audio");
+    }
+    require(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying,"live switch preserves playback");
+    require(!std::memcmp(project.instruments[0].modulation,chipnomadState->audioProject.instruments[0].modulation,
+                         sizeof(before.modulation)),"audio snapshot receives transferred modulation");
+    require(instrumentCommonOnEdit(0,0,CellEditAction::clear),"clear type");
+    appDraw();
+    require(project.instruments[0].type==InstrumentType::none,"None clears instrument");
+    for(const auto& modulation:project.instruments[0].modulation)
+      require(modulation.destination==0,"None does not retain routes");
+    printf("Modulation transfer: direct and popup changes, both headers, CNI and live playback passed\n");
+    chipnomadDestroy(chipnomadState);gfxCleanup();SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--trance-user-only")) {
+    projectFree(&chipnomadState->project);
+    projectInitAY(&chipnomadState->project);
+    screensInitAll(); waveformDisplayInit(); monitorDisplayInit(); backgroundInit();
+    auto& project = chipnomadState->project;
+    *pSongTrack = 0;
+    getInstrumentFunctions(InstrumentType::AY1).init(&project.instruments[0]);
+    auto& mod = project.instruments[0].modulation[0];
+    mod.type = ModulationType::Sequence;
+    mod.p1 = static_cast<uint8_t>(SequenceSource::tranceGate);
+    sequenceGateDefaults(&mod);
+    sequenceGateSetPattern(&mod, 71);
+    project.ayWavetables[7][0] = 0;
+    chipnomadInitChips(chipnomadState, 48000, nullptr);
+    chipnomadReserveRenderBuffers(chipnomadState, 512);
+    screenSetup(&screenModulation, 0); appDraw();
+    for (int i = 0; i < 3; ++i) { key(1, keyDown); key(0, 0); }
+    appResetInputState();
+    appButton(keyEdit, true); appButton(keyEdit, false);
+    appButton(keyEdit, true); appButton(keyEdit, false);
+    require(currentScreen == &screenAYWavetable, "modulation motif opens AY editor");
+    key(1, keyEdit | keyRight); key(0, 0);
+    require(project.ayWavetables[7][0] == 1, "modulation selects AY wave 07");
+    key(1, keyShift | keyUp); key(0, 0);
+    require(currentScreen == &screenModulation, "AY editor returns to modulation");
+    for (int i = 0; i < 2; ++i) { key(1, keyDown); key(0, 0); }
+    for (int i = 0; i < 16; ++i) { key(1, keyEdit | keyRight); key(0, 0); }
+    require(sequenceGateLength(&mod) == 32, "modulation AY length reaches 32 steps");
+    sequenceGateSetPattern(&mod, 0);
+    key(1, keyEdit | keyRight); key(0, 0);
+    require(sequenceGateLength(&mod) <= 16, "preset gate length remains limited to 16 steps");
+    for (bool master : {false, true}) {
+      auto& config = master ? project.masterInserts[0] : project.trackInserts[0][0];
+      insertSelect(&config, insertTranceGate);
+      insertEdit(&config, 0, 64);
+      project.ayWavetables[0][0] = 0;
+      if (master) screenInsertFXOpenMaster(); else screenInsertFXOpenTrack();
+      appDraw();
+      if (!master) { key(1, keyDown); key(0, 0); }
+      appResetInputState();
+      appButton(keyEdit, true); appButton(keyEdit, false);
+      appButton(keyEdit, true); appButton(keyEdit, false);
+      require(currentScreen == &screenAYWavetable, "insert pattern opens AY editor");
+      key(1, keyEdit | keyRight); key(0, 0);
+      require(project.ayWavetables[0][0] == 1, "insert selects AY wave 00");
+      key(1, keyShift | keyUp); key(0, 0);
+      require(currentScreen == &screenInsertFX && screenInsertFXIsMaster() == master,
+              "AY editor returns to the same insert page");
+    }
+    screenAYWavetableOpen(0, nullptr); appDraw();
+    key(1, keyShift | keyUp); key(0, 0);
+    require(currentScreen == &screenTable, "normal AY editor returns to Table");
+    printf("User Trance Gate AY navigation passed\n");
+    chipnomadDestroy(chipnomadState); SDL_Quit(); return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--modulation-gate-only")) {
+    projectFree(&chipnomadState->project);
+    projectInitAY(&chipnomadState->project);
+    screensInitAll();waveformDisplayInit();monitorDisplayInit();backgroundInit();
+    appSettings.backgroundIntensity=0;
+    *pSongTrack=0;
+    auto checkText=[](int x,int y,int width,const char* text,int color) {
+      gfxUpdateScreen();
+      SDL_Rect region{x*gfxGetCharWidth(),(y+gfxGetContentRowOffset())*gfxGetCharHeight(),
+                      width*gfxGetCharWidth(),gfxGetCharHeight()};
+      auto read=[&] {
+        std::vector<uint32_t> pixels(region.w*region.h);
+        require(SDL_RenderReadPixels(renderer,&region,SDL_PIXELFORMAT_ARGB8888,
+                                     pixels.data(),region.w*4)==0,"read text pixels");
+        return pixels;
+      };
+      const auto actual=read();
+      gfxClearRect(x,y,width,1);gfxSetFgColor(color);gfxPrint(x,y,text);gfxUpdateScreen();
+      const auto expected=read();
+      if(actual!=expected)fprintf(stderr,"Text mismatch at (%d,%d), width %d: %s\n",x,y,width,text);
+      require(actual==expected,text);
+    };
+    for(int header:{0,1}) {
+      appSettings.persistentWaveform=header;
+      for(auto type:{InstrumentType::Sintered,InstrumentType::MME}) {
+        auto& instrument=prepareHomepageInstrument(type,"Mod names");
+        for(int model=0;model<7;++model) {
+          if(type==InstrumentType::Sintered)instrument.chip.sintered.model=(SinteredModel)model;
+          else instrument.chip.mme.model=(MMEModel)model;
+          for(int destination=3;destination<=8;++destination) {
+            for(auto& modulation:instrument.modulation)modulation.destination=destination;
+            screenSetup(&screenModulation,0);appDraw();
+            const char* name=instrumentModDestinationNameForInstrument(&instrument,destination);
+            checkText(7,screenModulationRowY(1),10,name,fieldNameColor(CellState::normal));
+            checkText(24,screenModulationRowY(1),10,name,fieldNameColor(CellState::normal));
+          }
+        }
+        char name[64];snprintf(name,sizeof(name),"modulation-names-%d-header-%d",int(type),header);capture(name);
+      }
+      auto& instrument=prepareHomepageInstrument(InstrumentType::Sintered,"Gate mode");
+      screenSetup(&screenInstrument,0);appDraw();
+      require(screenInstrumentSintered.rows==11&&screenInstrumentSintered.getColumnCount(10)==1,"Gate is seventh control");
+      checkText(8,14,8,"OFF",fieldValueColor(CellState::normal));
+      screenInstrumentSintered.onEdit(0,10,CellEditAction::tap);appDraw();
+      require(instrument.chip.sintered.gate==1,"Gate tap turns on");
+      checkText(8,14,8,"ON",fieldValueColor(CellState::normal));
+      screenInstrumentSintered.drawCursor(0,10);
+      int x,y,width;gfxGetCursor(&x,&y,&width);require(x==8&&y==14&&width==3,"Gate cursor width");
+      capture(header?"sintered-gate-header-on":"sintered-gate-header-off");
+      screenInstrumentSintered.onEdit(0,10,CellEditAction::tap);
+      require(instrument.chip.sintered.gate==0,"Gate tap turns off");
+      screenInstrumentSintered.onEdit(0,10,CellEditAction::increase);
+      require(instrument.chip.sintered.gate==1,"Gate directional edit");
+      screenInstrumentSintered.onEdit(0,10,CellEditAction::clear);
+      require(instrument.chip.sintered.gate==0,"Gate clear restores one shot");
+    }
+    appSettings.persistentWaveform=0;
+    auto& instrument=prepareHomepageInstrument(InstrumentType::Sintered,"Insert names");
+    instrument.modulation[0] = {ModulationType::LFO, 1, -127, 0, 0, 6, 0, 0};
+    instrument.modulation[1] = {ModulationType::LFO, 2, 64, 0, 0, 6, 0, 0};
+    screenSetup(&screenModulation,0);appDraw();
+    key(1,keyEdit|keyLeft);key(0,0);
+    require(instrument.modulation[0].type==ModulationType::AHD &&
+      instrument.modulation[0].destination==0 && instrument.modulation[0].amount==0,
+      "source change cancels previous modulation route and depth");
+    require(instrument.modulation[1].destination==2 && instrument.modulation[1].amount==64,
+      "source change leaves other slots intact");
+    instrument.modulation[0] = {ModulationType::Audio, 1, -127, 0, 16, 80, 64, 0};
+    key(1,keyEdit|keyRight);key(0,0);
+    require(instrument.modulation[0].p5==(uint8_t)AudioModulationMode::wave &&
+      instrument.modulation[0].destination==0 && instrument.modulation[0].amount==0,
+      "Audio source family change cancels previous modulation");
+    screenSetup(&screenModulation,0);appDraw();key(1,keyDown);key(0,0);
+    for(int module=1;module<insertModuleCount;++module) {
+      insertSelect(&chipnomadState->project.trackInserts[0][0],module);
+      insertSelect(&chipnomadState->project.trackInserts[0][1],module);
+      const auto& descriptor=insertDescriptor(module);
+      int first=-1;
+      for(int i=0;i<8;++i)
+        if(insertParameterModulatable(module,i,chipnomadState->project.trackInserts[0][0].values[0])) {first=i;break;}
+      require(first>=0,"insert has modulation targets");
+      instrument.modulation[0].destination=getInstrumentFunctions(instrument.type).modDestinationsCount+1+genericModFirstInsert+first;
+      currentScreen->fullRedraw();appDraw();tapEdit();
+      require(currentScreen==&screenSelectionPopup,"insert destination popup");
+      int row=2;
+      for(int slot=0;slot<2;++slot)for(int parameter=0;parameter<8;++parameter) {
+        if(!insertParameterModulatable(module,parameter,chipnomadState->project.trackInserts[0][slot].values[0]))continue;
+        const auto& definition=descriptor.parameters[parameter];
+        const char* name=strlen(definition.name)>14?definition.label:definition.name;
+        char expected[64];snprintf(expected,sizeof(expected),"F%d%d %s",slot+1,parameter+1,name);
+        require(strlen(expected)<=18,"insert description fits list");
+        checkText(22,row++,18,expected,appSettings.colorScheme.textDefault);
+      }
+      char name[64];snprintf(name,sizeof(name),"modulation-insert-%d",module);capture(name);
+      key(1,keyOpt);key(0,0);
+    }
+    printf("Modulation names, insert descriptions and Sintered Gate UI passed\n");
+    chipnomadDestroy(chipnomadState);gfxCleanup();SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--midi-mapping-only")) {
+    projectFree(&chipnomadState->project);
+    projectInitAY(&chipnomadState->project);
+    auto& project=chipnomadState->project;
+    getInstrumentFunctions(InstrumentType::Braids).init(&project.instruments[3]);
+    strcpy(project.instruments[3].name,"Deep Bass");
+    getInstrumentFunctions(InstrumentType::Plaits).init(&project.instruments[5]);
+    strcpy(project.instruments[5].name,"Lead");
+    project.midiCCMappings[0]={1,0,41,0,midiCCDestinationSongPlayStop};
+    project.midiCCMappings[1]={1,0,32,0,midiCCDestinationTrackMute};
+    project.midiCCMappings[2]={1,0,33,1,midiCCDestinationTrackSolo};
+    project.midiCCMappings[3]={1,0,0,1,midiCCDestinationTrackVolume};
+    project.midiCCMappings[4]={1,0,16,3,1};
+    project.midiCCMappings[5]={0,0,17,5,midiCCDestinationAttack};
+    screensInitAll();waveformDisplayInit();monitorDisplayInit();backgroundInit();
+    screenSetup(&screenMidiCC,0);
+    auto tap=[](int keys){key(1,keys);key(0,0);};
+    for(int col=0;col<3;++col)tap(keyRight);
+    capture("midi-cc-mapping");
+    require(screenMidiCC.getPlaybackLevel()==ScreenPlaybackLevel::song,"MIDI mapping permits song playback");
+    tapEdit();
+    require(currentScreen==&screenSelectionPopup,"destination uses existing popup");
+    capture("midi-cc-song-popup");
+    tap(keyDown); // Track 1
+    tap(keyDown); // Track 2
+    tap(keyRight);
+    tap(keyDown); // Solo
+    capture("midi-cc-track-popup");
+    tapEdit();
+    require(currentScreen==&screenMidiCC,"selection returns to mapping table");
+    require(project.midiCCMappings[0].instrument==1&&project.midiCCMappings[0].destination==midiCCDestinationTrackSolo,
+            "popup applies target and parameter together");
+    int x,y,width;gfxGetCursor(&x,&y,&width);
+    require(x==14&&y==2&&width==26,"popup preserves the destination cursor");
+    tap(keyEdit|keyLeft);
+    require(project.midiCCMappings[0].destination==midiCCDestinationTrackMute,"EDIT+Left cycles destination");
+    require(currentScreen==&screenMidiCC,"cycling does not open popup");
+    for(int row=0;row<4;++row)tap(keyDown);
+    tapEdit();
+    require(currentScreen==&screenSelectionPopup,"instrument destination opens popup");
+    tap(keyRight);
+    capture("midi-cc-instrument-popup");
+    tap(keyOpt);
+    require(currentScreen==&screenMidiCC,"cancel returns to same mapping");
+    gfxGetCursor(&x,&y,&width);require(x==14&&y==6,"cancel preserves mapping row");
+    require(screenTouchTap(39,17),"destination accepts touch across the full width");
+    appDraw();require(currentScreen==&screenSelectionPopup,"touch opens destination popup");
+    tap(keyOpt);gfxGetCursor(&x,&y,&width);
+    require(x==14&&y==17,"touch returns to the selected mapping row");
+    printf("MIDI CC mapping: merged destination, categorized popup, target/parameter selection, cursor return and direct cycling passed\n");
+    chipnomadDestroy(chipnomadState);gfxCleanup();SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--background-only")) {
+    screensInitAll(); waveformDisplayInit(); monitorDisplayInit(); backgroundInit();
+    appSettings.backgroundIntensity=70; appSettings.backgroundReaction=0;
+    screenSetup(&screenSong,0);appDraw();
+    const BackgroundMode modes[]={BackgroundMode::plasma,BackgroundMode::stars,BackgroundMode::waves,
+      BackgroundMode::tunnel,BackgroundMode::metaballs,BackgroundMode::spectrum,
+      BackgroundMode::rain,BackgroundMode::moire};
+    const char* names[]={"plasma","stars","waves","tunnel","metaballs","spectrum","rain","moire"};
+    for(int i=0;i<8;++i){appSettings.backgroundMode=modes[i];backgroundApplySettings();currentScreen->fullRedraw();appDraw();capture((std::string("background-")+names[i]).c_str());}
+    appSettings.colorScheme.background=0;appSettings.backgroundMode=BackgroundMode::plasma;
+    backgroundApplySettings();currentScreen->fullRedraw();appDraw();capture("background-plasma-black");
+    appSettings.backgroundMode=BackgroundMode::image; appSettings.backgroundLayout=BackgroundLayout::tile;
+    appSettings.backgroundTint=BackgroundTint::original; appSettings.backgroundIntensity=60;
+    strcpy(appSettings.backgroundImagePath,"title/night_sky.bmp");
+    require(backgroundApplySettings(),"background BMP");
+    currentScreen->fullRedraw();appDraw();capture("background-bmp-tile");
+    backgroundCleanup(); chipnomadDestroy(chipnomadState); gfxCleanup(); SDL_Quit(); return 0;
+  }
   if(argc==3 && !strcmp(argv[2],"--gfx-benchmark")) {
     screensInitAll();waveformDisplayInit();monitorDisplayInit();
     appSettings.persistentWaveform=0;
@@ -743,8 +2046,10 @@ int main(int argc,char** argv){
     struct Route { const AppScreen *from,*left,*right; };
     const Route routes[]={
       {&screenProject,&screenMixer,&screenChain},{&screenSettings,&screenMixer,&screenChain},
+      {&screenProjectTuning,&screenMixer,&screenChain},
+      {&screenSyncOut,&screenMixer,&screenChain},
       {&screenSynthSettings,&screenMixer,&screenChain},{&screenMixerSettings,&screenMixer,&screenChain},
-      {&screenGraphicsSettings,&screenMixer,&screenChain},{&screenTrackVisuals,&screenMixer,&screenChain},
+      {&screenGraphicsSettings,&screenMixer,&screenChain},{&screenBackgroundSettings,&screenMixer,&screenChain},{&screenTrackVisuals,&screenMixer,&screenChain},
       {&screenMidi,&screenMixer,&screenChain},{&screenMidiChannelMap,&screenMixer,&screenChain},
       {&screenMidiCC,&screenMixer,&screenChain},{&screenGroove,&screenChain,&screenInstrument},
       {&screenModulation,&screenPhrase,&screenTable},{&screenInsertFX,&screenPhrase,&screenTable},
@@ -783,12 +2088,23 @@ int main(int argc,char** argv){
     for(int n=0;n<6;++n)key(1,keyDown);
     capture("settings-support-report");tapEdit();
     require(currentScreen==&screenSettings,"support report stays in Settings");
+    key(1,keyDown);capture("settings-edit-history");
 #ifdef CHOOCHOO_EXPERIMENTAL_MOD_LUCKY
     key(1,keyDown);capture("settings-lucky");
 #endif
     key(1,keyOpt);key(0,0);
-    require(currentScreen==&screenSong,"Opt leaves personal Settings");
-    printf("Harmonized Settings support report, Lucky row and Opt navigation passed; no audio tests run\n");
+    require(currentScreen==&screenSettings,"upstream B stays in Settings");
+    key(1,keyShift|keyUp);key(0,0);
+    require(currentScreen==&screenSong,"Shift Up leaves Settings");
+    screenSetup(&screenProject,0);appDraw();capture("project-stock-personal");
+    require(screenProjectExtra.rows == SCR_PROJECT_ROWS + 2,"compact Project layout excludes Link rows");
+    screenProjectExtra.cursorRow=6;tapEdit();
+    require(currentScreen==&screenSyncOut,"Project opens MIDI Sync Out");
+    capture("project-sync-out");key(1,keyOpt);key(0,0);
+    screenProjectExtra.cursorRow=7;tapEdit();
+    require(currentScreen==&screenProjectTuning,"Project opens Tuning");
+    capture("project-tuning");key(1,keyOpt);key(0,0);
+    printf("Settings history/Lucky, upstream navigation and Link-free Project submenus passed\n");
     chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
   }
   if(argc==3 && !strcmp(argv[2],"--user-step-ui-only")) {
@@ -896,8 +2212,1187 @@ int main(int argc,char** argv){
     chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
   }
   chipnomadInitChips(chipnomadState,48000,nullptr);chipnomadReserveRenderBuffers(chipnomadState,1024);screensInitAll();waveformDisplayInit();monitorDisplayInit();
+  if(argc==3 && !strcmp(argv[2],"--sidebar-only")) {
+    prepareHomepageInstrument(InstrumentType::Braids, "Sidebar");
+    chipnomadState->uiPlaybackStatus.tracks[0].note.instrument = 0;
+    chipnomadState->voiceMonitors[0].active = 1;
+    chipnomadState->voiceMonitors[0].envelope = 1;
+    std::fill_n(chipnomadState->voiceMonitors[0].samples, VOICE_MONITOR_SAMPLES, 0.25f);
+    appSettings.persistentWaveform = 1;
+    screenSetup(&screenSong, 0); capture("sidebar-song");
+    const auto frame = framePixels();
+    auto checkCenter = [](const std::vector<uint32_t>& pixels, int mapRow) {
+      const uint32_t background = pixels[11 * 24 * 640 + 34 * 16];
+      int top = mapRow * 24, bottom = 11 * 24 - 1;
+      int left = 40 * 16, right = 35 * 16 - 1;
+      for (int y = 11 * 24; y < mapRow * 24; ++y)
+        for (int x = 35 * 16; x < 40 * 16; ++x)
+          if (pixels[y * 640 + x] != background) {
+            top = std::min(top, y); bottom = std::max(bottom, y);
+            left = std::min(left, x); right = std::max(right, x);
+          }
+      require(top <= bottom && abs((top - 11 * 24) - (mapRow * 24 - 1 - bottom)) <= 1,
+              "keyboard is vertically centered between track list and navigation map");
+      require(left <= right && abs((left - 35 * 16) - (40 * 16 - 1 - right)) <= 1,
+              "keyboard is horizontally centered under track names");
+    };
+    checkCenter(frame, 15);
+    bool different = false;
+    for (int y = 0; y < 24; ++y)
+      for (int x = 31 * 16; x < 34 * 16; ++x)
+        different |= frame[(3 * 24 + y) * 640 + x] != frame[(4 * 24 + y) * 640 + x];
+    require(different, "wide waveform updates separately for each track");
+    screenSetup(&screenChain, 0); capture("sidebar-chain"); checkCenter(framePixels(), 16);
+    screenSetup(&screenPhrase, 0); capture("sidebar-phrase"); checkCenter(framePixels(), 15);
+    screenSetup(&screenInstrument, 0); capture("sidebar-instrument"); checkCenter(framePixels(), 14);
+    screenSetup(&screenProject, 0); capture("sidebar-project");
+    screenSetup(&screenMixer, 0);
+    chipnomadState->audioOverload = 1;
+    capture("sidebar-mixer-clip");
+    printf("Sidebar captures: Song, Chain, Phrase, Project and Mixer clip\n");
+    chipnomadDestroy(chipnomadState); SDL_Quit(); return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--canonical-song-audio-only")) {
+    const char* fixture = std::getenv("CCT_COMPARE_FIXTURE");
+    const char* mode = std::getenv("CCT_COMPARE_MODE");
+    require(fixture && mode, "full-song comparison specifies fixture and mode");
+    require(!strcmp(mode, "classic") || !strcmp(mode, "canonical") || !strcmp(mode, "reip"),
+      "full-song comparison mode is valid");
+    std::srand(1); stmlib::Random::Seed(1);
+    auto* state = chipnomadCreate();
+    require(!projectLoad(&state->project,
+      (std::string("projects/arrangement-tests/") + fixture + ".cct").c_str()), "full-song fixture loads");
+    auto original = std::make_unique<Project>(state->project);
+    if (!strcmp(mode, "reip")) require(!convertChainsToPatterns(&state->project), "full-song Reip conversion succeeds");
+    canonicalSimplifiedActive = !strcmp(mode, "canonical");
+    chipnomadInitChips(state, 48000, nullptr);
+    chipnomadReserveRenderBuffers(state, 1024);
+    state->mixVolume = 1.0f;
+    const auto stem = std::filesystem::path(output) / (std::string(fixture) + "-" + mode + "-full");
+    FILE* pcm = fopen((stem.string() + ".f32").c_str(), "wb");
+    FILE* trace = fopen((stem.string() + ".trace").c_str(), "wb");
+    require(pcm && trace, "full-song PCM and trace open");
+    require(chipnomadQueuePlaybackStartSong(state, 0, 0, 0), "full-song playback starts without Song looping");
+    std::srand(1); stmlib::Random::Seed(1);
+    float audio[256 * 2];
+    int previous[PROJECT_MAX_TRACKS][4];
+    for (auto& position : previous) std::fill_n(position, 4, -1);
+    int reached[PROJECT_MAX_TRACKS];
+    std::fill_n(reached, PROJECT_MAX_TRACKS, -1);
+    bool started = false, ended = false;
+    int frames = 0, tailFrames = 0;
+    for (; frames < 48000 * 600; frames += 256) {
+      chipnomadRender(state, audio, 256);
+      require(fwrite(audio, sizeof(float), 512, pcm) == 512, "full-song PCM writes");
+      const auto* status = chipnomadGetPlaybackStatus(state);
+      for (int t = 0; t < state->project.tracksCount; ++t) {
+        const auto& track = status->tracks[t];
+        int position[] = {(int)track.mode, track.songRow, track.chainRow, track.phraseRow};
+        if (memcmp(previous[t], position, sizeof(position))) {
+          require(fprintf(trace, "%d %d %d %d %d %d\n", frames + 256, t,
+            position[0], position[1], position[2], position[3]) > 0, "full-song trace writes");
+          std::copy_n(position, 4, previous[t]);
+        }
+        if (track.mode == PlaybackMode::song)
+          reached[t] = std::max(reached[t], track.songRow);
+      }
+      started |= status->isPlaying != 0;
+      if (started && !status->isPlaying) ended = true;
+      if (ended && (tailFrames += 256) >= 48000 * 5) { frames += 256; break; }
+    }
+    require(fclose(pcm) == 0 && fclose(trace) == 0, "full-song outputs close");
+    require(started && ended && tailFrames >= 48000 * 5,
+      "full-song arrangement reaches natural stop within 10 minutes, plus five-second tail");
+    for (int t = 0; t < original->tracksCount; ++t) {
+      int last = -1;
+      for (int r = 0; r < PROJECT_MAX_LENGTH; ++r)
+        if (original->song[r][t] < PROJECT_MAX_CHAINS &&
+            original->chains[original->song[r][t]].rows[0].phrase < PROJECT_MAX_PHRASES) last = r;
+      printf("track %d: last arranged row=%d, highest played row=%d\n", t, last, reached[t]);
+      require(last < 0 || reached[t] >= last, "full-song playback reaches each track's final arranged row");
+    }
+    printf("%s %s: full arrangement and tail rendered, %.3f seconds (%d frames)\n",
+      fixture, mode, frames / 48000.0, frames);
+    chipnomadDestroy(state);
+    chipnomadDestroy(chipnomadState); gfxCleanup(); SDL_Quit(); return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--simplified-new-pattern-only")) {
+    screensInitAll(); waveformDisplayInit(); monitorDisplayInit();
+    projectFree(&chipnomadState->project);
+    projectInitAY(&chipnomadState->project);
+    auto& p = chipnomadState->project;
+    for (auto& row : p.song) for (auto& cell : row) cell = EMPTY_VALUE_16;
+    canonicalSimplifiedActive = true;
+    grooveboxEditorActive = false;
+    appSettings.defaultPatternLength = 2;
+    chipnomadInitChips(chipnomadState, 48000, nullptr);
+    screenSong.init();
+    screenSetup(&screenSong, 0);
+    tapEdit();
+    require(p.song[0][0] == 0x10, "Song tap creates a pattern in track one bank");
+    require(p.chains[0x10].rows[0].phrase == 0x10 &&
+      p.chains[0x10].rows[1].phrase == 0x11, "Simplified bars use track one phrase bank");
+    require(grooveboxTrackLength(&p, 0, 0) == 2, "new Simplified pattern has two real bars");
+    const int first = p.song[0][0];
+    screenSong.onInput(1, keyEdit, 2); screenSong.onInput(0, 0, 2); appDraw();
+    require(p.song[0][0] != first && grooveboxTrackLength(&p, 0, 0) == 2,
+      "double-tap creates another two-bar pattern");
+    appChord(keyShift, keyRight);
+    require(currentScreen == &screenPhrase && grooveboxTrackLength(&p, 0, 0) == 2,
+      "Phrase opens the configured two-bar pattern");
+    canonicalSimplifiedActive = false;
+    p.song[0][1] = 3;
+    screenSetup(&screenSong, 0);
+    *pSongRow = 0; *pSongTrack = 1;
+    editHistoryClear();
+    screenSong.onInput(1, keyEdit, 2); screenSong.onInput(0, 0, 2); appDraw();
+    require(p.song[0][1] == 0x20, "Classic automatic chain uses track two bank");
+    appChord(0, keyUndo);
+    require(p.song[0][1] == 3, "undo restores the original Classic chain ID");
+    chipnomadDestroy(chipnomadState); gfxCleanup(); SDL_Quit();
+    printf("Simplified Song creation uses the configured pattern length\n");
+    return 0;
+  }
+  if(argc==3 && (!strcmp(argv[2],"--canonical-simple-only") || !strcmp(argv[2],"--canonical-audio-only"))) {
+    auto renderFixture = [&](const std::string& path, bool canonical, bool converted) {
+      std::srand(1);
+      stmlib::Random::Seed(1);
+      auto* state = chipnomadCreate();
+      require(!projectLoad(&state->project, path.c_str()), "comparison render loads fixture");
+      if (converted) require(!convertChainsToPatterns(&state->project), "Reip comparison converts fixture");
+      canonicalSimplifiedActive = canonical;
+      chipnomadInitChips(state, 48000, nullptr);
+      chipnomadReserveRenderBuffers(state, 1024);
+      state->mixVolume = 1.0f;
+      require(chipnomadQueuePlaybackStartSong(state, 0, 0, 0), "comparison queues canonical Song playback");
+      std::vector<float> samples(48000 * 3 * 2);
+      std::srand(1);
+      stmlib::Random::Seed(1);
+      for (int frame = 0; frame < 48000 * 3; frame += 1024)
+        chipnomadRender(state, samples.data() + frame * 2, std::min(1024, 48000 * 3 - frame));
+      chipnomadDestroy(state);
+      return samples;
+    };
+    auto phraseCount = [](Project& p) {
+      bool used[PROJECT_MAX_PHRASES] = {};
+      for (const auto& chain : p.chains)
+        for (const auto& row : chain.rows)
+          if (row.phrase < PROJECT_MAX_PHRASES) used[row.phrase] = true;
+      for (const auto& pattern : p.patterns)
+        for (const auto& bar : pattern.bars)
+          if (bar.phrase < PROJECT_MAX_PHRASES) used[bar.phrase] = true;
+      return std::count(std::begin(used), std::end(used), true);
+    };
+    if (!strcmp(argv[2], "--canonical-audio-only")) {
+      const char* fixture = std::getenv("CCT_COMPARE_FIXTURE");
+      const char* mode = std::getenv("CCT_COMPARE_MODE");
+      require(fixture && mode, "isolated audio comparison specifies fixture and mode");
+      require(!strcmp(mode, "classic") || !strcmp(mode, "canonical") || !strcmp(mode, "reip"),
+        "isolated audio comparison mode is valid");
+      auto samples = renderFixture(std::string("projects/arrangement-tests/") + fixture + ".cct",
+        !strcmp(mode, "canonical"), !strcmp(mode, "reip"));
+      const auto path = std::filesystem::path(output) / (std::string(fixture) + "-" + mode + ".f32");
+      FILE* file = fopen(path.string().c_str(), "wb");
+      require(file != nullptr, "comparison PCM opens");
+      require(fwrite(samples.data(), sizeof(float), samples.size(), file) == samples.size(), "comparison PCM writes");
+      require(fclose(file) == 0, "comparison PCM closes");
+      printf("%s %s: rendered %zu float samples at 48000 Hz\n", fixture, mode, samples.size());
+      chipnomadDestroy(chipnomadState); gfxCleanup(); SDL_Quit(); return 0;
+    }
+    for (const char* name : {"Ambient_01", "ChipTek", "ChooChooseAcid"}) {
+      const std::string path = std::string("projects/arrangement-tests/") + name + ".cct";
+      canonicalSimplifiedActive = grooveboxEditorActive = false;
+      require(!projectLoad(&chipnomadState->project, path.c_str()), "canonical fixture loads");
+      auto& p = chipnomadState->project;
+      auto original = std::make_unique<Project>(p);
+      require(p.viewMode == ViewMode::classic, "comparison fixtures are canonical Classic projects");
+      const int originalPhrases = phraseCount(p);
+      projectModified = false;
+      screenSetup(&screenViewSettings, 0); appDraw();
+      appChord(keyEdit, keyLeft);
+      require(canonicalSimplifiedActive && p.viewMode == ViewMode::classic && !projectModified,
+        "View enters Simple C directly without conversion or project modification");
+      int cells = 0, bars = 0, transposed = 0, shared = 0, retained = 0;
+      for (int row = 0; row < PROJECT_MAX_LENGTH; ++row) {
+        for (int t = 0; t < p.tracksCount; ++t) {
+          int chain = p.song[row][t];
+          if (chain >= PROJECT_MAX_CHAINS) continue;
+          ++cells;
+          int length = grooveboxTrackLength(&p, row, t);
+          bars += length;
+          for (int b = length; b < 16; ++b)
+            retained += p.chains[chain].rows[b].phrase < PROJECT_MAX_PHRASES;
+          for (int b = 0; b < std::max(1, length); ++b) {
+            *pSongRow = row; *pSongTrack = t; *pChainRow = b;
+            screenSetup(&screenPhrase, -1); appDraw();
+            require(currentScreen == &screenPhrase, "canonical Simple C uses real Phrase editor");
+            require(*pChainRow == b, "canonical browsing retains selected bar");
+            transposed += p.chains[chain].rows[b].transpose != 0;
+            shared += grooveboxCellShared(&p, row, t, b);
+          }
+        }
+      }
+      require(!projectModified && !memcmp(original.get(), &p, sizeof(Project)),
+        "all canonical bars can be browsed without allocation, transpose baking or reference changes");
+      *pSongRow = 0; *pSongTrack = 0; *pChainRow = 0;
+      screenSetup(&screenSong, -1); appDraw(); appChord(keyShift, keyRight);
+      require(currentScreen == &screenPhrase, "Simple C Song skips Chain");
+      capture((std::string(name) + "-canonical-simple").c_str());
+      appChord(keyShift, keyLeft);
+      require(currentScreen == &screenSong, "Simple C Phrase returns directly to Song");
+      screenSetup(&screenViewSettings, 0); appDraw(); appChord(keyEdit, keyRight);
+      require(!canonicalSimplifiedActive && !grooveboxEditorActive && p.viewMode == ViewMode::classic,
+        "Simple C returns to Classic directly");
+      appChord(keyEdit, keyLeft);
+      require(canonicalSimplifiedActive && !grooveboxEditorActive, "Classic switches directly to Simple C");
+      appChord(keyEdit, keyLeft);
+      require(currentScreen == &screenViewSettings && !grooveboxEditorActive &&
+        !canonicalSimplifiedActive && p.viewMode == ViewMode::classic,
+        "two-editor cycle returns to Classic without a conversion choice");
+      require(!memcmp(original.get(), &p, sizeof(Project)), "canonical mode roundtrip preserves entire project");
+      if (grooveboxCellShared(&p, 0, 0, 0)) {
+        canonicalSimplifiedActive = true;
+        screenPhrase.init(); screenSetup(&screenPhrase, -1); appDraw();
+        appChord(keyEdit, keyRight);
+        require(currentScreen == &screenPhrase, "shared Simplified edit stays in the editor without a popup");
+        require(!memcmp(p.song, original->song, sizeof(p.song)), "automatic bar isolation preserves every Song occurrence");
+        int sourceChain = original->song[0][0];
+        for (int c = 0; c < PROJECT_MAX_CHAINS; ++c) {
+          for (int b = 0; b < 16; ++b) {
+            require(p.chains[c].rows[b].transpose == original->chains[c].rows[b].transpose,
+              "automatic isolation retains every transpose");
+            if (c != sourceChain || b != 0)
+              require(p.chains[c].rows[b].phrase == original->chains[c].rows[b].phrase,
+                "automatic isolation changes only the edited bar reference");
+          }
+        }
+        int sourcePhrase = original->chains[sourceChain].rows[0].phrase;
+        if (p.chains[sourceChain].rows[0].phrase != sourcePhrase)
+          require(!memcmp(&p.phrases[sourcePhrase], &original->phrases[sourcePhrase], sizeof(Phrase)),
+            "automatic isolation preserves the shared source phrase");
+        require(phraseCount(p) <= originalPhrases + 1, "editing allocates at most one phrase, never a whole pattern");
+      }
+
+      require(!projectLoad(&p, path.c_str()), "reload source for original Reip comparison");
+      require(!convertChainsToPatterns(&p), "original Reip conversion succeeds");
+      const int convertedPhrases = phraseCount(p);
+      require(!convertPatternsToChains(&p), "original Reip reverse conversion succeeds");
+      const bool sameChains = !memcmp(p.chains, original->chains, sizeof(p.chains));
+      const bool sameSong = !memcmp(p.song, original->song, sizeof(p.song));
+      printf("%s: cells=%d bars=%d transposed=%d shared-bars=%d retained=%d; SimpleC added phrases=0; Reip added phrases=%d roundtrip Song=%s Chains=%s\n",
+        name, cells, bars, transposed, shared, retained, convertedPhrases - originalPhrases,
+        sameSong ? "same" : "changed", sameChains ? "same" : "changed");
+
+      require(!projectLoad(&p, path.c_str()), "reload source for edit workflow");
+      canonicalSimplifiedActive = true;
+      grooveboxEditorActive = false;
+      chipnomadInitChips(chipnomadState, 48000, nullptr);
+      chipnomadState->mixVolume = 1.0f;
+      int emptyScene = 0;
+      for (; emptyScene < PROJECT_MAX_LENGTH; ++emptyScene)
+        if (std::all_of(std::begin(p.song[emptyScene]), std::end(p.song[emptyScene]),
+            [](uint16_t c) { return c == EMPTY_VALUE_16; })) break;
+      require(emptyScene < PROJECT_MAX_LENGTH, "fixture has room for isolated editing");
+      screenPhrase.init(); screenSong.init();
+      *pSongRow = emptyScene; *pSongTrack = 0; *pChainRow = 0;
+      screenSetup(&screenSong, -1); appDraw(); appChord(0, keyEdit);
+      appChord(keyShift, keyRight);
+      require(currentScreen == &screenPhrase, "new canonical chain opens without conversion");
+      appChord(0, keyEdit);
+      int chain = p.song[emptyScene][0];
+      require(chain < PROJECT_MAX_CHAINS, "new Song occurrence has a valid canonical chain");
+      int phrase = p.chains[chain].rows[0].phrase;
+      require(phrase < PROJECT_MAX_PHRASES && p.phrases[phrase].rows[0].note != EMPTY_VALUE_8,
+        "new canonical note persists in a real phrase");
+      appChord(0, keyRight); appChord(keyEdit, keyRight);
+      require(p.phrases[phrase].rows[0].instrument == 1, "canonical instrument edits use Phrase controls");
+      appChord(0, keyRight); appChord(keyEdit, keyLeft);
+      require(p.phrases[phrase].rows[0].volume == PHRASE_VOLUME_MAX - 1, "canonical volume edits use Phrase controls");
+      appChord(0, keyRight); appChord(keyEdit, keyUp);
+      require(p.phrases[phrase].rows[0].fx[0].command != FX_ID_EMPTY, "canonical FX picker works");
+      appChord(keyShift, keyUp);
+      appChord(keyEdit, keyRight);
+      require(grooveboxTrackLength(&p, emptyScene, 0) == appSettings.defaultPatternLength + 1,
+        "canonical Length adds independent no-event bar");
+      appChord(keyEdit, keyLeft);
+      appChord(keyEdit, keyUp);
+      require(grooveboxTrackLength(&p, emptyScene, 0) == appSettings.defaultPatternLength * 2,
+        "canonical Length doubles using independent copies");
+      appChord(keyEdit, keyDown);
+      require(grooveboxTrackLength(&p, emptyScene, 0) == appSettings.defaultPatternLength,
+        "canonical Length halves using the existing structural helper");
+      appChord(0, keyRight); appChord(0, keyRight);
+      appChord(0, keyEdit);
+      require(p.playheadMode == PlayheadMode::loopActiveBar &&
+        currentScreen->getPlaybackLevel() == ScreenPlaybackLevel::phrase, "canonical BAR uses existing phrase loop");
+      float transportAudio[256 * 2];
+      auto settleTransport = [&] {
+        // Commands become visible on tracker ticks, not on every render block.
+        for (int frames = 0; frames < std::ceil(48000.0 / p.tickRate) + 256; frames += 256)
+          chipnomadRender(chipnomadState, transportAudio, 256);
+        appDraw();
+      };
+      settleTransport();
+      chipnomadQueuePlaybackStop(chipnomadState);
+      settleTransport();
+      appChord(0, keyPlay);
+      settleTransport();
+      require(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying &&
+        chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].mode == PlaybackMode::phrase &&
+        chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].loop,
+        "actual Start launches the BAR phrase loop");
+      appChord(0, keyPlay);
+      settleTransport();
+      require(!chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "actual Start stops the BAR loop");
+      appChord(0, keyEdit);
+      require(currentScreen->getPlaybackLevel() == ScreenPlaybackLevel::chain, "canonical PAT uses existing chain loop");
+      appChord(0, keyPlay);
+      settleTransport();
+      require(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying &&
+        chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].mode == PlaybackMode::chain &&
+        chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].loop,
+        "actual Start launches the PAT chain loop");
+      appChord(0, keyPlay);
+      settleTransport();
+      require(!chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "actual Start stops the PAT loop");
+      appChord(0, keyLeft);
+      const auto notesBeforeTranspose = p.phrases[phrase];
+      appChord(keyEdit, keyRight);
+      require(p.chains[chain].rows[0].transpose == 1 &&
+        !memcmp(&notesBeforeTranspose, &p.phrases[phrase], sizeof(Phrase)), "bar transpose is stored in chain, never baked into notes");
+      capture((std::string(name) + "-canonical-edited").c_str());
+      appChord(0, keyDown);
+      appChord(keyShift, keyRight);
+      require(currentScreen == &screenInstrument, "canonical SHIFT+RIGHT reaches Instrument");
+      appChord(keyShift, keyLeft);
+      require(currentScreen == &screenPhrase && canonicalSimplifiedActive, "Instrument returns to canonical pattern");
+      auto saved = std::make_unique<Project>(p);
+      const auto savePath = std::filesystem::path(output) / (std::string(name) + "-canonical-roundtrip.cct");
+      require(!projectSave(&p, savePath.string().c_str()), "canonical edited project saves");
+      require(!projectLoad(&p, savePath.string().c_str()), "canonical edited project reloads");
+      require(p.viewMode == ViewMode::classic &&
+        !memcmp(saved->song, p.song, sizeof(p.song)) &&
+        !memcmp(saved->chains, p.chains, sizeof(p.chains)) &&
+        !memcmp(saved->phrases, p.phrases, sizeof(p.phrases)), "save/reload retains all canonical events, transpose and references");
+      std::filesystem::remove(savePath);
+      canonicalSimplifiedActive = false;
+    }
+    auto& p = chipnomadState->project;
+    projectFree(&p); projectInitAY(&p);
+    chipnomadInitChips(chipnomadState, 48000, nullptr);
+    canonicalSimplifiedActive = true;
+    grooveboxEditorActive = false;
+    p.song[0][0] = p.song[1][0] = 1;
+    p.song[0][1] = 2;
+    for (int b = 0; b < 4; ++b) p.chains[1].rows[b] = {12, 3};
+    p.chains[2].rows[0] = {12, 0};
+    p.phrases[12].rows[0].note = 48;
+    p.phrases[12].rows[0].instrument = 0;
+    p.phrases[12].rows[0].volume = PHRASE_VOLUME_MAX;
+    auto source = p.phrases[12];
+    *pSongRow = 0; *pSongTrack = 0; *pChainRow = 2;
+    screenPhrase.init(); screenSetup(&screenPhrase, -1); appDraw();
+    require(p.chains[1].rows[2].phrase == 12, "opening shared third bar does not clone");
+    appChord(keyEdit, keyRight);
+    int edited = p.chains[1].rows[2].phrase;
+    require(currentScreen == &screenPhrase && edited != 12 &&
+      p.phrases[edited].rows[0].note == 49, "first gesture edits third bar automatically without popup");
+    require(p.song[0][0] == 1 && p.song[1][0] == 1 &&
+      p.chains[1].rows[0].phrase == 12 && p.chains[1].rows[1].phrase == 12 &&
+      p.chains[1].rows[3].phrase == 12 && p.chains[2].rows[0].phrase == 12 &&
+      !memcmp(&source, &p.phrases[12], sizeof(Phrase)),
+      "A A B A preserves siblings, other chains and linked Song occurrences");
+    appChord(keyEdit, keyRight);
+    require(p.chains[1].rows[2].phrase == edited && p.phrases[edited].rows[0].note == 50,
+      "successive edits reuse the isolated phrase");
+    appChord(keyEdit, keyLeft); appChord(keyEdit, keyLeft);
+    require(p.chains[1].rows[2].phrase == 12 && phraseIsEmpty(&p, edited) &&
+      p.chains[1].rows[2].transpose == 3,
+      "returning to identical content reuses A and frees only the editor-created copy");
+    auto rawKey = [&](SDL_Keycode code, bool down) {
+      MainLoopEventData event = {};
+      event.type = down ? MainLoopEvent::keyDown : MainLoopEvent::keyUp;
+      event.data.input = {InputDeviceType::keyboard, (int)code};
+      appOnEvent(event); appDraw();
+    };
+    rawKey(SDLK_ESCAPE, true); rawKey(SDLK_ESCAPE, false);
+    rawKey(SDLK_x, true); rawKey(SDLK_x, false);
+    edited = p.chains[1].rows[2].phrase;
+    require(edited != 12 && p.phrases[edited].rows[0].note == 50 &&
+      !memcmp(&source, &p.phrases[12], sizeof(Phrase)),
+      "desktop key jazz also isolates only the edited bar");
+    rawKey(SDLK_ESCAPE, true); rawKey(SDLK_ESCAPE, false);
+    *pChainRow = 0;
+    screenPhrase.init(); screenSetup(&screenPhrase, -1); appDraw();
+    for (auto& phrase : p.phrases) phrase.rows[0].note = 48;
+    screenSetup(&screenPhrase, -1); appDraw();
+    auto fullPool = std::make_unique<Project>(p);
+    appChord(keyEdit, keyRight);
+    require(currentScreen == &screenPhrase && !memcmp(fullPool.get(), &p, sizeof(Project)),
+      "full phrase pool refuses the edit without popup or partial mutation");
+    int savedDefault = appSettings.defaultViewMode;
+    appSettings.defaultViewMode = 1;
+    // Keep SDL paused: this harness renders on the calling thread.
+    auto savedResume = audioManager.resume;
+    audioManager.resume = [] {};
+    projectCreateNewFromScreen(&screenSong);
+    require(canonicalSimplifiedActive && !grooveboxEditorActive &&
+      p.viewMode == ViewMode::classic &&
+      std::all_of(std::begin(p.song[0]), std::end(p.song[0]),
+        [](uint16_t c) { return c == EMPTY_VALUE_16; }),
+      "new Simplified projects start canonical and unallocated");
+    p.song[0][0] = 1;
+    p.chains[1].rows[0] = {12, 0};
+    p.phrases[12].rows[0].note = 48;
+    require(!convertChainsToPatterns(&p), "build historical Simplified import fixture");
+    const auto legacyPath = std::filesystem::path(output) / "legacy-simplified-import.cct";
+    require(!projectSave(&p, legacyPath.string().c_str()), "historical fixture saves");
+    require(!projectLoadFromPath(legacyPath.string().c_str()), "historical Simplified imports once on load");
+    require(p.viewMode == ViewMode::classic && canonicalSimplifiedActive &&
+      p.phrases[p.chains[p.song[0][0]].rows[0].phrase].rows[0].note == 48,
+      "historical import opens the only Simplified editor with preserved notes");
+    std::filesystem::remove(legacyPath);
+    auto failedImport = std::make_unique<Project>();
+    projectInitAY(failedImport.get());
+    failedImport->viewMode = ViewMode::simplified;
+    failedImport->song[0][0] = 1;
+    failedImport->patternToChainMap[1] = 1;
+    failedImport->chainToPatternMap[1] = 1;
+    failedImport->patterns[1].bars[0].phrase = 12;
+    failedImport->chains[1].rows[0].phrase = 13;
+    for (auto& phrase : failedImport->phrases) phrase.rows[0].note = 48;
+    failedImport->phrases[12].rows[0].note = 60;
+    const auto failedPath = std::filesystem::path(output) / "legacy-full-import.cct";
+    require(!projectSave(failedImport.get(), failedPath.string().c_str()), "full legacy import fixture saves");
+    auto beforeImport = std::make_unique<Project>(p);
+    require(projectLoadFromPath(failedPath.string().c_str()) != 0 &&
+      !memcmp(beforeImport.get(), &p, sizeof(Project)),
+      "failed legacy reconciliation does not replace the live project");
+    require(!projectLoad(failedImport.get(), failedPath.string().c_str()) &&
+      failedImport->viewMode == ViewMode::simplified &&
+      failedImport->phrases[12].rows[0].note == 60,
+      "failed legacy reconciliation leaves the source file intact");
+    projectFree(failedImport.get());
+    std::filesystem::remove(failedPath);
+    audioManager.stop();
+    audioManager.resume = savedResume;
+    appSettings.defaultViewMode = (uint8_t)savedDefault;
+    projectFree(&p); projectInitAY(&p);
+    chipnomadInitChips(chipnomadState, 48000, nullptr);
+    *pSongRow = 0; *pSongTrack = 0; *pChainRow = 0;
+    p.song[0][0] = 0;
+    p.chains[0].rows[0] = {0, 2};
+    p.chains[0].rows[2] = {1, 0xff};
+    p.phrases[0].rows[0].note = 48; p.phrases[1].rows[0].note = 60;
+    screenPhrase.init(); screenSetup(&screenPhrase, -1); appDraw();
+    auto gapOriginal = std::make_unique<Project>(p);
+    appChord(keyShift, keyUp);
+    appChord(keyEdit, keyRight);
+    require(!memcmp(gapOriginal.get(), &p, sizeof(Project)),
+      "Length refuses to bridge a gap and implicitly activate retained bars");
+    appChord(0, keyDown);
+    appChord(keyOpt, keyDown);
+    require(*pChainRow == 0, "canonical bar navigation stops at the playback gap");
+    require(p.chains[0].rows[2].phrase == 1 && p.chains[0].rows[2].transpose == 0xff,
+      "retained reference and signed transpose survive browsing");
+    p.song[0][1] = 1;
+    p.chains[1].rows[2].phrase = 1;
+    appChord(keyOpt, keyRight);
+    require(*pSongTrack == 1 && *pChainRow == 0, "track navigation handles a leading gap without underflow");
+    appChord(0, keyEdit);
+    require(p.chains[1].rows[0].phrase == EMPTY_VALUE_16 && p.chains[1].rows[2].phrase == 1,
+      "editing a leading gap does not activate retained data");
+    p.song[0][1] = EMPTY_VALUE_16;
+    p.chains[0].rows[2].phrase = EMPTY_VALUE_16;
+    p.song[1][0] = p.song[2][0] = 0;
+    const Chain sourceChain = p.chains[0];
+    screenSong.init(); screenSetup(&screenSong, -1); appDraw();
+    auto selectTwo = [&] {
+      appChord(keyShift, keyOpt);
+      appChord(0, keyDown);
+    };
+    selectTwo(); appChord(keyOpt, keyUp);
+    int mergedChain = p.song[0][0];
+    require(mergedChain != 0 && mergedChain < PROJECT_MAX_CHAINS &&
+      p.song[1][0] == EMPTY_VALUE_16 && p.song[2][0] == 0,
+      "canonical merge changes only selected Song occurrences");
+    require(!memcmp(&sourceChain, &p.chains[0], sizeof(Chain)) &&
+      p.chains[mergedChain].rows[0].phrase == 0 && p.chains[mergedChain].rows[1].phrase == 0 &&
+      p.chains[mergedChain].rows[0].transpose == 2 && p.chains[mergedChain].rows[1].transpose == 2,
+      "repeated-chain merge preserves source, phrase IDs and row transposes");
+    p.song[0][0] = p.song[1][0] = 0;
+    for (int b = 0; b < 9; ++b) p.chains[0].rows[b] = {0, 2};
+    screenSong.init(); screenSetup(&screenSong, -1); appDraw(); selectTwo();
+    auto refused = std::make_unique<Project>(p);
+    appChord(keyOpt, keyUp);
+    require(!memcmp(refused.get(), &p, sizeof(Project)), "overlength canonical merge changes nothing");
+    chainClear(&p.chains[0]); p.chains[0].rows[0] = {0, 2};
+    p.song[0][1] = p.song[1][1] = 1;
+    chainClear(&p.chains[1]);
+    for (int b = 0; b < 9; ++b) p.chains[1].rows[b] = {0, 2};
+    screenSong.init(); screenSetup(&screenSong, -1); appDraw(); selectTwo(); appChord(0, keyRight);
+    *refused = p;
+    appChord(keyOpt, keyUp);
+    require(!memcmp(refused.get(), &p, sizeof(Project)), "one refused track prevents any partial multi-track merge");
+    p.song[0][1] = p.song[1][1] = EMPTY_VALUE_16;
+    p.chains[0].rows[2] = {1, 0xff};
+    screenSong.init(); screenSetup(&screenSong, -1); appDraw(); selectTwo();
+    *refused = p;
+    appChord(keyOpt, keyUp);
+    require(!memcmp(refused.get(), &p, sizeof(Project)), "canonical merge preserves and refuses retained bars after a gap");
+    p.chains[0].rows[2].phrase = EMPTY_VALUE_16;
+    for (int c = 0; c < PROJECT_MAX_CHAINS; ++c) p.song[c][7] = c;
+    screenSong.init(); screenSetup(&screenSong, -1); appDraw(); selectTwo();
+    *refused = p;
+    appChord(keyOpt, keyUp);
+    require(!memcmp(refused.get(), &p, sizeof(Project)), "exhausted-chain canonical merge changes nothing");
+    projectFree(&p); projectInitAY(&p);
+    p.song[0][0] = 0;
+    for (int f = 0; f < PROJECT_MAX_PHRASES; ++f) p.patterns[f / 16].bars[f % 16].phrase = f;
+    screenSong.init(); screenPhrase.init();
+    screenSetup(&screenPhrase, -1); appDraw();
+    *refused = p;
+    appChord(0, keyEdit);
+    require(!memcmp(refused.get(), &p, sizeof(Project)), "exhausted-phrase canonical first edit changes nothing");
+    projectFree(&p); projectInitAY(&p);
+    p.song[0][0] = 0;
+    screenSong.init(); screenPhrase.init();
+    screenSetup(&screenPhrase, -1); appDraw();
+    resetCopyBuffers();
+    *refused = p;
+    appChord(keyShift, keyEdit);
+    require(!memcmp(refused.get(), &p, sizeof(Project)), "empty Phrase clipboard allocates no canonical bars");
+    copyPhrase(1, 3, 0, 3, 0, 0);
+    require(!canPastePhrase(0), "FX-only clipboard is incompatible with the note column");
+    appChord(keyShift, keyEdit);
+    require(!memcmp(refused.get(), &p, sizeof(Project)), "incompatible Phrase clipboard allocates no canonical bars");
+    p.phrases[1].rows[0].note = 60;
+    copyPhrase(1, 0, 0, 0, 0, 0);
+    appChord(keyShift, keyEdit);
+    int pasted = grooveboxPhraseAt(&p, 0, 0, 0);
+    require(pasted >= 0 && pasted != 1 && p.phrases[pasted].rows[0].note == 60 &&
+      p.phrases[1].rows[0].note == 60 && grooveboxTrackLength(&p, 0, 0) == appSettings.defaultPatternLength,
+      "valid Phrase paste materializes the default bars and preserves its source");
+    canonicalSimplifiedActive = false;
+    printf("Canonical Simplified comparison, actual input editing and persistence passed for all three fixtures.\n");
+    chipnomadDestroy(chipnomadState); gfxCleanup(); SDL_Quit(); return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--groovebox-feedback-only")) {
+    auto& p = chipnomadState->project;
+    projectFree(&p); projectInitAY(&p);
+    for (int t = 0; t < 3; ++t) {
+      p.song[0][t] = (t + 1) * 16;
+      int length = t == 0 ? 1 : t == 1 ? 3 : 16;
+      for (int b = 0; b < length; ++b) {
+        int phrase = t * 128 + b;
+        p.chains[p.song[0][t]].rows[b].phrase = phrase;
+        p.phrases[phrase].rows[0].note = 48 + b;
+        p.phrases[phrase].rows[0].instrument = 0;
+      }
+    }
+    *pSongRow = *pSongTrack = *pChainRow = 0;
+    grooveboxEditorActive = true;
+    screenGroovebox.init();
+    screenSetup(&screenGroovebox, 0); appDraw();
+    auto original = std::make_unique<Project>(p);
+    const ColorScheme theme = appSettings.colorScheme;
+    auto cellPixels = [&](int x, int y, int width = 1) {
+      SDL_Rect region{x * gfxGetCharWidth(), y * gfxGetCharHeight(),
+        width * gfxGetCharWidth(), gfxGetCharHeight()};
+      std::vector<uint32_t> pixels(region.w * region.h);
+      require(SDL_RenderReadPixels(renderer, &region, SDL_PIXELFORMAT_ARGB8888,
+        pixels.data(), region.w * 4) == 0, "Groovebox cell pixels");
+      return pixels;
+    };
+    auto expectText = [&](int x, int y, const char* text, int color) {
+      auto actual = cellPixels(x, y, (int)strlen(text));
+      gfxSetFgColor(color); gfxPrint(x, y, text);
+      require(actual == cellPixels(x, y, (int)strlen(text)), "Groovebox displayed text and colour");
+    };
+    expectText(0, 5, "10", theme.textLabel);
+    expectText(2, 2, "0", theme.textTitles);
+    expectText(4, 2, "1", theme.textInfo);
+    expectText(2, 4, "o", theme.textTitles);
+    expectText(0, 1, "                                        ", theme.textInfo);
+    expectText(0, 17, "BAR 01                                  ", theme.textInfo);
+    expectText(0, 0, "PATTERN", theme.textTitles);
+    expectText(0, 11, "T1 STEP 00                              ", theme.textInfo);
+    auto& playheads = chipnomadState->uiPlaybackStatus;
+    playheads.isPlaying = 1;
+    for (int t = 0; t < 3; ++t) {
+      playheads.tracks[t].mode = PlaybackMode::song;
+      playheads.tracks[t].songRow = 0;
+      playheads.tracks[t].chainRow = 0;
+      playheads.tracks[t].phraseRow = 1 + t;
+    }
+    currentScreen->fullRedraw(); appDraw();
+    for (int t = 0; t < 3; ++t) {
+      expectText(2 + (1 + t) * 2, 3 + t, ".", theme.playMarkers);
+      const char label[] = {char('1' + t), 0};
+      expectText(2 + (1 + t) * 2, 2, label, theme.playMarkers);
+    }
+    playheads.tracks[1].songRow = 1;
+    currentScreen->fullRedraw(); appDraw();
+    expectText(6, 2, "2", theme.textInfo);
+    playheads.isPlaying = 0;
+    currentScreen->fullRedraw(); appDraw();
+    expectText(4, 2, "1", theme.textInfo);
+    capture("feedback-grid-sidebar");
+    appChord(keyShift, keyUp); appChord(0, keyLeft);
+    appChord(keyEdit, keyRight);
+    require(*pChainRow == 1 && *pSongTrack == 0, "Bar header scrolls beyond selected one-bar track");
+    expectText(2, 3, "o", theme.textEmpty);
+    expectText(8, 13, noteName(&p, 48), theme.textEmpty);
+    playheads.isPlaying = 1;
+    playheads.tracks[0].mode = PlaybackMode::song;
+    playheads.tracks[0].songRow = 0;
+    playheads.tracks[0].chainRow = 0;
+    playheads.tracks[0].phraseRow = 3;
+    currentScreen->fullRedraw(); appDraw();
+    expectText(8, 3, ".", theme.playMarkers);
+    expectText(8, 2, "3", theme.playMarkers);
+    playheads.isPlaying = 0;
+    currentScreen->fullRedraw(); appDraw();
+    capture("feedback-repeated-bar");
+    appChord(keyShift, keyDown);
+    appChord(0, keyEdit);
+    require(!memcmp(original.get(), &p, sizeof(Project)), "Repeated preview edit does not append or mutate source");
+    appChord(keyShift, keyUp); appChord(0, keyLeft);
+    for (int i = 0; i < 3; ++i) appChord(keyEdit, keyRight);
+    appChord(keyShift, keyDown); appChord(keyOpt, keyDown);
+    require(*pChainRow == 4 && *pSongTrack == 1, "Short track change retains global viewed bar");
+    appChord(keyShift, keyUp);
+    expectText(8, 13, noteName(&p, 49), theme.textEmpty);
+    require(!memcmp(original.get(), &p, sizeof(Project)), "Non-power-of-two repeated preview preserves canonical data");
+    appChord(keyOpt, keyUp);
+    appChord(0, keyLeft);
+    appChord(keyEdit, keyOpt); appChord(0, keyEdit);
+    appChord(keyShift, keyDown);
+    for (int i = 0; i < 16; ++i) appChord(keyOpt, keyRight);
+    require(*pChainRow == 2, "Grid edge advances bar beyond short selected track");
+    for (int i = 0; i < 16 * 14; ++i) appChord(keyOpt, keyRight);
+    require(*pChainRow == 0, "Grid wraps at longest track scene length");
+    appChord(keyOpt, keyLeft);
+    require(*pChainRow == 15, "Left grid edge wraps to final scene bar");
+    for (int i = 0; i < 3; ++i) appChord(keyOpt, keyDown);
+    require(*pSongTrack == 3, "Empty track can be selected");
+    appChord(keyOpt, keyRight);
+    require(*pChainRow == 0, "Empty track can scroll and wrap scene bars");
+    appChord(0, keyOpt);
+    require(currentScreen == &screenGroovebox, "OPT no longer opens a redundant Scenes overview");
+    appChord(keyShift, keyLeft);
+    require(currentScreen == &screenSong, "SHIFT LEFT opens canonical Scenes");
+    capture("feedback-scenes");
+    *pSongTrack = 0;
+    screenSetup(&screenSong, -1); appDraw();
+    appChord(keyShift, keyOpt);
+    appChord(0, keyOpt);
+    require(*pSongRow == 1, "Scenes copy moves below standard Song selection");
+    appChord(keyShift, keyEdit);
+    require(p.song[1][0] == p.song[0][0], "Scenes pastes canonical pattern reference");
+    appChord(keyShift, keyRight);
+    require(currentScreen == &screenGroovebox, "Scenes SHIFT RIGHT opens step editor");
+    chipnomadQueueProjectRefresh(chipnomadState);
+    appChord(keyShift, keyLeft);
+    appChord(keyEdit, keyPlay);
+    float audio[4096 * 2];
+    chipnomadRender(chipnomadState, audio, 4096);
+    require(chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].mode == PlaybackMode::live,
+      "Scenes EDIT PLAY launches scene using existing per-track live transport");
+    *pSongRow = 0; *pSongTrack = 3;
+    screenSetup(&screenSong, -1); appDraw();
+    auto beforeLaunch = std::make_unique<Project>(p);
+    appChord(keyEdit, keyPlay);
+    require(!memcmp(beforeLaunch.get(), &p, sizeof(Project)),
+      "Scenes EDIT PLAY on an empty track queues without first creating a pattern");
+    chipnomadQueuePlaybackStop(chipnomadState);
+    chipnomadRender(chipnomadState, audio, 4096);
+    *pSongRow = *pSongTrack = 0;
+    screenSetup(&screenSong, -1); appDraw();
+    currentScreen->onInput(1, keyOpt, 2);
+    currentScreen->onInput(0, 0, 2);
+    for (int i = 0; i < 30; ++i) appDraw();
+    expectText(0, 0, "SCENES LIVE", theme.textTitles);
+    appChord(0, keyPlay);
+    chipnomadRender(chipnomadState, audio, 4096);
+    require(chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].mode == PlaybackMode::live,
+      "SCENES LIVE PLAY launches selected track via Song live mode");
+    require(chipnomadGetPlaybackStatus(chipnomadState)->tracks[1].mode == PlaybackMode::stopped,
+      "SCENES LIVE does not launch unselected tracks");
+    currentScreen->onInput(1, keyOpt, 2);
+    currentScreen->onInput(0, 0, 2);
+    for (int i = 0; i < 30; ++i) appDraw();
+    expectText(0, 0, "SCENES     ", theme.textTitles);
+    appChord(0, keyPlay);
+    chipnomadRender(chipnomadState, audio, 4096);
+    require(!chipnomadGetPlaybackStatus(chipnomadState)->isPlaying,
+      "Leaving SCENES LIVE restores standard PLAY stop");
+    screenSetup(&screenGroovebox, 0); appDraw();
+    getInstrumentFunctions(InstrumentType::SID).init(&p.instruments[0]);
+    auto& status = chipnomadState->uiPlaybackStatus;
+    status.tracks[0].note.instrument = 0;
+    status.tracks[0].note.pitchFinal = 48;
+    auto& monitor = chipnomadState->voiceMonitors[0];
+    monitor.active = 0;
+    waveformDisplayInvalidate(); appDraw();
+    const auto idleWaveform = cellPixels(36, 3);
+    for (int i = 0; i < VOICE_MONITOR_SAMPLES; ++i) monitor.samples[i] = std::sin(i * 0.083f) * 0.7f;
+    monitor.active = 1;
+    waveformDisplayInvalidate(); appDraw();
+    require(cellPixels(36, 3) != idleWaveform, "Groovebox renders live shared waveform aligned with track row");
+    capture("feedback-live-sidebar");
+    grooveboxEditorActive = false;
+    printf("Groovebox feedback navigation, read-only repeats, colours, Scenes clipboard and launch passed.\n");
+    chipnomadDestroy(chipnomadState); gfxCleanup(); SDL_Quit(); return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--groovebox-only")) {
+    for (const char* name : {"Ambient_01", "ChipTek", "ChooChooseAcid"}) {
+      const std::string path = std::string("projects/arrangement-tests/") + name + ".cct";
+      require(!projectLoad(&chipnomadState->project, path.c_str()), "Groovebox project loaded");
+      auto original = std::make_unique<Project>(chipnomadState->project);
+      projectModified = 0;
+      *pSongRow = 0; *pSongTrack = 0; *pChainRow = 0;
+      screenGroovebox.init();
+      screenSetup(&screenSong, -1); appDraw();
+      screenSetup(&screenViewSettings, 0); appDraw();
+      key(1, keyEdit | keyLeft); key(0, 0);
+      require(canonicalSimplifiedActive, "View selects canonical Simplified without conversion");
+      key(1, keyEdit | keyLeft); key(0, 0);
+      require(!canonicalSimplifiedActive && !grooveboxEditorActive, "View returns to Classic");
+      grooveboxEditorActive = true;
+      screenSetup(&screenSong, -1); appDraw();
+      require(currentScreen == &screenSong && grooveboxEditorActive, "Canonical Scenes retains Song editing");
+      capture((std::string(name) + "-clips").c_str());
+      key(1, keyShift | keyRight); key(0, 0);
+      require(currentScreen == &screenGroovebox, "Scenes opens Groovebox with SHIFT+RIGHT");
+      capture(name);
+      require(trackerInkPixels(framePixels()) > 1000, "text grid is visible");
+      key(1, keyRight); key(0, 0);
+      key(1, keyDown); key(0, 0);
+      key(1, keyOpt | keyRight); key(0, keyOpt);
+      key(1, keyOpt | keyDown); key(0, 0);
+      require(*pSongRow == 0 && *pSongTrack == 1, "B moves grid track without changing scene");
+      capture((std::string(name) + "-step-editor").c_str());
+      key(1, keyOpt); key(0, 0);
+      require(currentScreen == &screenGroovebox, "OPT leaves editor open without redundant Scenes view");
+      key(1, keyShift | keyLeft); key(0, 0);
+      capture((std::string(name) + "-scenes").c_str());
+      key(1, keyShift | keyRight); key(0, 0);
+      key(1, keyShift | keyDown); key(0, 0);
+      key(1, keyShift | keyUp); key(0, 0);
+      key(1, keyRight); key(0, 0); key(1, keyEdit); key(0, 0);
+      require(currentScreen == &screenSelectionPopup, "Groovebox tools opened");
+      capture((std::string(name) + "-tools").c_str());
+      key(1, keyOpt); key(0, 0);
+      require(currentScreen == &screenGroovebox, "tools cancellation returns without conversion");
+      key(1, keyOpt); key(0, 0);
+      key(1, keyShift | keyDown); key(0, 0);
+      key(1, keyOpt | keyDown); key(0, 0);
+      key(1, keyShift | keyLeft); key(0, 0);
+      require(currentScreen == &screenSong && grooveboxEditorActive,
+        "SHIFT+LEFT returns to CLIPS without changing mode");
+      key(1, keyShift | keyLeft); key(0, 0);
+      require(currentScreen == &screenMixer, "CLIPS SHIFT+LEFT reaches Mixer");
+      key(1, keyShift | keyRight); key(0, 0);
+      require(currentScreen == &screenSong && grooveboxEditorActive, "Mixer SHIFT+RIGHT returns to CLIPS");
+      for (const AppScreen* target : {&screenChain, &screenPhrase}) {
+        screenSetup(target, -1); appDraw();
+        require(currentScreen == &screenGroovebox, "ancillary returns cannot reopen Classic editors");
+      }
+      require(!projectModified && !memcmp(original.get(), &chipnomadState->project, sizeof(Project)),
+        "view switching and navigation preserve the complete project");
+      grooveboxEditorActive = false;
+    }
+    if (const char* repro = std::getenv("CCT_GROOVEBOX_REPRO_PROJECT")) {
+      require(!projectLoad(&chipnomadState->project, repro), "console reproduction project loads");
+      auto& p = chipnomadState->project;
+      if (p.viewMode == ViewMode::simplified)
+        require(!convertPatternsToChains(&p), "console reproduction converts via existing Reip code");
+      chipnomadInitChips(chipnomadState, 48000, nullptr);
+      *pSongRow = 0; *pSongTrack = 0; *pChainRow = 0;
+      grooveboxEditorActive = true;
+      screenGroovebox.init(); screenSetup(&screenGroovebox, 0); appDraw();
+      const int sourceChain = p.song[0][0];
+      const int sourcePhrase = p.chains[sourceChain].rows[0].phrase;
+      const Phrase source = p.phrases[sourcePhrase];
+      require(grooveboxCellShared(&p, 0, 0, 0), "console project reproduces shared edit lock");
+      appChord(keyEdit, keyRight);
+      require(currentScreen == &screenSelectionPopup, "shared edit offers explicit independence instead of dead shortcut");
+      capture("shared-edit-choice");
+      appChord(0, keyOpt);
+      require(currentScreen == &screenGroovebox && p.song[0][0] == sourceChain &&
+        !memcmp(&source, &p.phrases[sourcePhrase], sizeof(Phrase)), "cancel preserves shared references and phrase");
+      appChord(keyEdit, keyRight);
+      require(currentScreen == &screenSelectionPopup, "a later edit offers independence again");
+      appChord(0, keyEdit);
+      require(currentScreen == &screenGroovebox &&
+        !grooveboxCellShared(&p, 0, 0, 0), "confirmed independence unlocks selected track");
+      const int newPhrase = grooveboxPhraseAt(&p, 0, 0, 0);
+      appChord(keyOpt, keyRight);
+      appChord(keyOpt, keyRight);
+      appChord(0, keyEdit);
+      appChord(keyEdit, keyRight);
+      require(p.phrases[newPhrase].rows[2].note != EMPTY_VALUE_8, "console project independent note can be edited");
+      appChord(0, keyRight);
+      appChord(keyEdit, keyUp);
+      require(p.phrases[newPhrase].rows[2].fx[0].command != FX_ID_EMPTY, "console project independent FX can be edited");
+      require(!memcmp(&source, &p.phrases[sourcePhrase], sizeof(Phrase)), "independence and edits preserve original shared phrase");
+      grooveboxEditorActive = false;
+    }
+    auto& project = chipnomadState->project;
+    projectFree(&project); projectInitAY(&project);
+    getInstrumentFunctions(InstrumentType::AY1).init(&project.instruments[0]);
+    chipnomadInitChips(chipnomadState, 48000, nullptr);
+    chipnomadState->mixVolume = 1.0f;
+    *pSongRow = 0; *pSongTrack = 0; *pChainRow = 0;
+    screenGroovebox.init();
+    screenSetup(&screenSong, -1); appDraw();
+    grooveboxEditorActive = true;
+    screenSetup(&screenSong, -1); appDraw();
+    key(1, keyShift | keyRight); key(0, 0);
+    require(currentScreen == &screenGroovebox, "empty Song cell enters Groovebox");
+    appChord(0, keyEdit);
+    int initialPhrase = project.chains[project.song[0][0]].rows[0].phrase;
+    require(project.phrases[initialPhrase].rows[0].note != EMPTY_VALUE_8, "actual EDIT press inserts note");
+    require(chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].mode == PlaybackMode::phraseRow,
+      "note edit uses standard row preview instead of starting the song");
+    std::vector<float> previewAudio(1024 * 2);
+    chipnomadRender(chipnomadState, previewAudio.data(), 1024);
+    require(std::any_of(previewAudio.begin(), previewAudio.end(), [](float v) { return std::abs(v) > 0.000001f; }),
+      "default AY note editing produces audible preview samples");
+    appChord(keyEdit, keyRight);
+    appChord(0, keyRight);
+    appChord(keyEdit, keyUp);
+    require(project.phrases[initialPhrase].rows[0].fx[0].command != FX_ID_EMPTY,
+      "actual EDIT+UP chooses FX and commits on release");
+    appChord(0, keyRight);
+    const int fxBefore = project.phrases[initialPhrase].rows[0].fx[0].value;
+    appChord(keyEdit, keyRight);
+    require(project.phrases[initialPhrase].rows[0].fx[0].value != fxBefore,
+      "actual EDIT+RIGHT changes FX value");
+    appChord(0, keyLeft); appChord(0, keyLeft);
+    appChord(0, keyDown);
+    appChord(0, keyEdit);
+    appChord(keyEdit, keyRight);
+    require(project.phrases[initialPhrase].rows[0].instrument == 1, "actual instrument field EDIT+RIGHT increments");
+    appChord(keyEdit, keyOpt);
+    require(project.phrases[initialPhrase].rows[0].instrument == EMPTY_VALUE_8, "actual instrument field clear");
+    appChord(0, keyEdit);
+    require(project.phrases[initialPhrase].rows[0].instrument == 1, "actual instrument tap restores remembered value");
+    appChord(0, keyDown);
+    appChord(keyEdit, keyLeft);
+    require(project.phrases[initialPhrase].rows[0].volume == PHRASE_VOLUME_MAX - 1, "actual volume small decrease");
+    appChord(keyEdit, keyDown);
+    require(project.phrases[initialPhrase].rows[0].volume == PHRASE_VOLUME_MAX - 17, "actual volume big decrease");
+    appChord(keyEdit, keyOpt);
+    require(project.phrases[initialPhrase].rows[0].volume == EMPTY_VALUE_16, "actual volume clear");
+    appChord(0, keyEdit);
+    require(project.phrases[initialPhrase].rows[0].volume == PHRASE_VOLUME_MAX - 17, "actual volume restores remembered value");
+    appChord(0, keyRight);
+    appChord(keyEdit, keyUp);
+    require(project.phrases[initialPhrase].rows[0].fx[2].command != FX_ID_EMPTY, "actual FX3 picker works");
+    appChord(0, keyRight);
+    appChord(keyEdit, keyRight);
+    appChord(0, keyUp);
+    appChord(0, keyLeft);
+    appChord(keyEdit, keyUp);
+    require(project.phrases[initialPhrase].rows[0].fx[1].command != FX_ID_EMPTY, "actual FX2 picker works");
+    appChord(0, keyLeft); appChord(0, keyUp);
+    capture("all-step-fields-edited");
+    appChord(keyOpt, keyRight);
+    appChord(0, keyEdit);
+    require(project.phrases[initialPhrase].rows[1].note != EMPTY_VALUE_8, "actual B navigation then EDIT adds next note");
+    appChord(keyOpt, keyDown);
+    appChord(0, keyEdit);
+    const int secondPhrase = grooveboxPhraseAt(&project, 0, 1, 0);
+    require(project.phrases[secondPhrase].rows[1].note != EMPTY_VALUE_8, "actual B track navigation then EDIT adds note");
+    appChord(keyOpt, keyUp); appChord(keyOpt, keyLeft);
+    auto toolsChoice = [&](int index) {
+      appChord(keyShift, keyUp);
+      appChord(0, keyRight);
+      appChord(0, keyEdit);
+      require(currentScreen == &screenSelectionPopup, "Length header RIGHT then EDIT opens Tools");
+      for (int i = 0; i < index; ++i) appChord(0, keyDown);
+      appChord(0, keyEdit);
+      require(currentScreen == &screenGroovebox, "Tools returns to lower step editor");
+    };
+    const PhraseRow copiedStep = project.phrases[initialPhrase].rows[0];
+    toolsChoice(14);
+    appChord(keyOpt, keyRight);
+    appChord(keyShift, keyEdit);
+    require(!memcmp(&copiedStep, &project.phrases[initialPhrase].rows[1], sizeof(PhraseRow)),
+      "step clipboard preserves note/instrument/volume and all FX");
+    toolsChoice(8);
+    require(memcmp(&copiedStep, &project.phrases[initialPhrase].rows[1], sizeof(PhraseRow)),
+      "step paste supports bounded undo");
+    appChord(keyOpt, keyLeft);
+    const auto savedPath = std::filesystem::path(output) / "groovebox-edited-roundtrip.cct";
+    require(!projectSave(&project, savedPath.string().c_str()), "edited Groovebox saves");
+    auto loadedProject = std::make_unique<Project>();
+    projectInit(loadedProject.get());
+    require(!projectLoad(loadedProject.get(), savedPath.string().c_str()), "edited Groovebox reloads");
+    require(!memcmp(&loadedProject->phrases[initialPhrase], &project.phrases[initialPhrase], sizeof(Phrase)),
+      "roundtrip preserves note/instrument/volume and all FX");
+    for (int t = 0; t < project.tracksCount; ++t)
+      require(grooveboxTrackLength(loadedProject.get(), 0, t) == grooveboxTrackLength(&project, 0, t),
+        "roundtrip preserves referenced empty bars and track lengths");
+    projectFree(loadedProject.get());
+    std::filesystem::remove(savedPath);
+    for (int t = 0; t < project.tracksCount; ++t) {
+      require(project.song[0][t] == (t + 1) * 0x10, "empty scene prepared with one-based track banks");
+      require(grooveboxTrackLength(&project, 0, t) == appSettings.defaultPatternLength,
+        "empty scene uses configured default bar length");
+    }
+    capture("new-empty-scene");
+    key(1, keyShift | keyUp); key(0, 0);
+    capture("length-header");
+    key(1, keyEdit | keyRight); key(0, 0);
+    require(grooveboxTrackLength(&project, 0, 0) == appSettings.defaultPatternLength + 1,
+      "Length header adds a bar to selected track");
+    require(grooveboxTrackLength(&project, 0, 1) == appSettings.defaultPatternLength,
+      "Length header preserves other track lengths");
+    key(1, keyEdit | keyLeft); key(0, 0);
+    key(1, keyShift | keyDown); key(0, 0);
+    key(1, keyEdit); key(0, 0);
+    require(projectModified && project.song[0][0] < PROJECT_MAX_CHAINS, "editing creates canonical chain");
+    toolsChoice(2);
+    require(currentScreen == &screenGroovebox && *pChainRow == 1,
+      "OFF tool focuses the appended bar");
+    const int chain = project.song[0][0];
+    require(grooveboxTrackLength(&project,0,0) == 2 &&
+      project.phrases[project.chains[chain].rows[1].phrase].rows[0].note == NOTE_OFF,
+      "OFF tool creates the declared canonical event");
+    toolsChoice(8);
+    require(grooveboxTrackLength(&project,0,0) == 1, "Tools undo restores the original length");
+    key(1, keyShift | keyRight); key(0, 0);
+    require(currentScreen == &screenInstrument && grooveboxEditorActive, "SHIFT+RIGHT opens instrument without changing mode");
+    key(1, keyShift | keyLeft); key(0, 0);
+    require(currentScreen == &screenGroovebox && grooveboxEditorActive, "instrument returns to Groovebox not Phrase");
+    std::vector<float> transportAudio(1024 * 2);
+    auto startButton = [&] {
+      MainLoopEventData event = {};
+      event.data.input = {InputDeviceType::logical, keyPlay};
+      event.type = MainLoopEvent::keyDown;
+      appOnEvent(event);
+      chipnomadRender(chipnomadState, transportAudio.data(), 1024);
+      appDraw();
+      event.type = MainLoopEvent::keyUp;
+      appOnEvent(event);
+    };
+    require(chipnomadQueueProjectRefresh(chipnomadState), "publish transport fixture");
+    chipnomadRender(chipnomadState, transportAudio.data(), 1024);
+    chipnomadQueuePlaybackStop(chipnomadState);
+    chipnomadRender(chipnomadState, transportAudio.data(), 1024);
+    require(!chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "transport test begins stopped after previews");
+    appResetInputState();
+    startButton();
+    require(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "Groovebox Start starts standard playback");
+    startButton();
+    require(!chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "Groovebox second Start stops rather than queueing");
+    key(1, keyShift | keyLeft); key(0, 0);
+    startButton();
+    require(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "Scenes Start starts playback");
+    startButton();
+    require(!chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "Scenes Start stops playback");
+    require(currentScreen == &screenSong, "return to CLIPS before transport check");
+    startButton();
+    require(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "CLIPS Start starts playback");
+    startButton();
+    require(!chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "CLIPS Start stops playback");
+    key(1, keyShift | keyLeft); key(0, 0);
+    require(currentScreen == &screenMixer, "navigate to Mixer during transport check");
+    startButton();
+    require(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "Mixer Start starts playback");
+    startButton();
+    require(!chipnomadGetPlaybackStatus(chipnomadState)->isPlaying, "Mixer Start stops playback");
+    key(1, keyShift | keyRight); key(0, 0);
+    require(currentScreen == &screenSong && grooveboxEditorActive, "Mixer returns to CLIPS without changing mode");
+    *pSongRow = 3; *pSongTrack = 0;
+    screenSetup(&screenSong, -1); appDraw();
+    tapEdit();
+    require(project.song[3][0] == 0x11, "CLIPS creates next track-one chain in the 10 bank");
+    key(1, keyRight); key(0, 0); tapEdit();
+    require(project.song[3][1] == 0x21, "CLIPS creates next track-two chain in the 20 bank");
+    key(1, keyShift | keyRight); key(0, 0);
+    tapEdit();
+    require(project.chains[0x21].rows[0].phrase == 0x21, "grid retains phrase bank for track two");
+    appChord(keyShift, keyUp); appChord(0, keyRight); appChord(0, keyEdit);
+    for (int i = 0; i < 11; ++i) appChord(0, keyDown);
+    appChord(0, keyEdit);
+    require(currentScreen == &screenViewSettings && grooveboxEditorActive, "Tools opens explicit View choice");
+    key(1, keyEdit | keyRight); key(0, 0);
+    require(!canonicalSimplifiedActive && !grooveboxEditorActive && project.viewMode == ViewMode::classic,
+      "View switches from Groovebox to Classic without conversion");
+    key(1, keyEdit | keyRight); key(0, 0);
+    require(canonicalSimplifiedActive && project.viewMode == ViewMode::classic, "View switches to Simplified");
+    key(1, keyEdit | keyRight); key(0, 0);
+    require(!canonicalSimplifiedActive && project.viewMode == ViewMode::classic, "View switches back to Classic");
+    screenSetup(&screenSong, -1); appDraw();
+    require(currentScreen == &screenSong, "Classic navigation restored after explicit View change");
+    printf("Three Groovebox project captures and navigation/allocation integration passed\n");
+    chipnomadDestroy(chipnomadState); gfxCleanup(); SDL_Quit(); return 0;
+  }
   if(argc==3 && !strcmp(argv[2],"--capture-homepage")) {
     captureHomepage();
+    chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--echoverb-sophie-only")) {
+    auto& p=chipnomadState->project;
+    p.delayAlgorithm=0;
+    screenSetup(&screenMixer,0);key(1,keyDown|keyShift);key(0,0);
+    require(screenMixerGetPage()==2,"Delay page entered");
+    for(int n=0;n<2;++n) { key(1,keyEdit|keyRight);key(0,0); }
+    require(p.delayAlgorithm==2,"third Delay algorithm selected");
+    const auto ticks=p.delayTicks,feed=p.delayFeedback,diffuse=p.echoDiffuse,age=p.echoAge;
+    const auto hp=p.echoHighpassCutoffHz,lp=p.delayFilterCutoffHz;
+    for(int row=1;row<=8;++row) {
+      key(1,keyDown);key(0,0);
+      key(1,keyEdit|keyRight);key(0,0);
+    }
+    require(p.delayTicks!=ticks&&p.delayFeedback!=feed,"TIME and FEED editable");
+    require(p.echoDiffuse!=diffuse&&p.echoAge!=age,"DIFFUSE and AGE independent fields");
+    require(p.echoHighpassCutoffHz!=hp&&p.delayFilterCutoffHz!=lp,"Echoverb HP and LP editable");
+    capture("echoverb-controls");
+    auto& i=prepareHomepageInstrument(InstrumentType::DigiSophie,"Metallic Sophie");
+    screenSetup(&screenInstrument,0);appDraw();
+    for(int model=0;model<4;++model) {
+      if(model) require(screenInstrumentDrumSynth.onEdit(0,3,CellEditAction::increase),"Sophie model editable");
+      require((int)i.chip.drumSynth.engine==model,"four Sophie models accessible");
+      char name[32];snprintf(name,sizeof(name),"sophie-%s",digiSophieModelName(model));capture(name);
+    }
+    require(screenInstrumentDrumSynth.onEdit(0,3,CellEditAction::increase),"model boundary edit handled");
+    require((int)i.chip.drumSynth.engine==3,"Sophie model stops at SHARD");
+    for(int row=4;row<=9;++row) require(screenInstrumentDrumSynth.onEdit(0,row,CellEditAction::increase),"Sophie macro editable");
+    printf("Echoverb and DigiSophie production UI controls passed\n");
+    chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--delay-time-hints-only")) {
+    for(int algorithm=0;algorithm<3;++algorithm) {
+      chipnomadState->project.delayAlgorithm=algorithm;
+      screenSetup(&screenMixer,0);key(1,keyDown|keyShift);key(0,0);
+      for(int row=0;row<3;++row) { key(1,keyDown);key(0,0); }
+      const auto before=framePixels();
+      char name[32];snprintf(name,sizeof(name),"delay-time-%d",algorithm);capture(name);
+      key(1,keyDown);key(0,0);
+      const auto after=framePixels();
+      require(!std::equal(before.begin()+14*24*640,before.begin()+18*24*640,after.begin()+14*24*640),"time hint only shown on Time");
+    }
+    printf("All delay time visual hints passed\n");
+    chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--song-empty-cut-only")) {
+    for(bool keyboard:{false,true}) {
+    auto& song=chipnomadState->project.song;
+    for(int row=0;row<PROJECT_MAX_LENGTH;++row)
+      for(int col=0;col<PROJECT_MAX_TRACKS;++col) song[row][col]=(row+col)%PROJECT_MAX_CHAINS;
+    resetCopyBuffers();
+    *pSongRow=*pSongTrack=0;
+    screenSetup(&screenSong,0);appDraw();
+    if(keyboard) require(songKeyJazzHandleRawKey({InputDeviceType::keyboard,SDLK_ESCAPE},1),"enable Song key jazz");
+    for(int pass=0;pass<2;++pass) {
+      key(1,keyShift|keyOpt);key(0,0);
+      key(1,keyRight);key(0,0);
+      key(1,keyDown);key(0,0);
+      key(1,keyDown);key(0,0);
+      if(keyboard) {
+        SDL_SetModState(KMOD_CTRL);
+        require(songKeyJazzHandleRawKey({InputDeviceType::keyboard,SDLK_x},1),"Ctrl+X handled");
+        SDL_SetModState(KMOD_NONE);
+        key(1,keyUp);key(0,0);
+        key(1,keyUp);key(0,0);
+        key(1,keyLeft);key(0,0);
+      } else { key(1,keyOpt|keyEdit);key(0,0); }
+      require(*pSongRow==0&&*pSongTrack==0,"cursor at selection start for next cut");
+      require(song[0][0]==(pass?3:EMPTY_VALUE_16),"first cut clears; second removes the empty gap");
+    }
+    require(song[0][1]==4,"all selected columns shift");
+    require(song[0][2]==2,"unselected columns stay in place");
+    require(song[PROJECT_MAX_LENGTH-1][0]==EMPTY_VALUE_16,"shifted bottom is empty");
+    require(pasteSong(3,10)==3,"empty cut retains the three-row clipboard");
+    require(song[10][3]==0&&song[12][4]==3,"original chains remain pasteable");
+    if(keyboard) require(songKeyJazzHandleRawKey({InputDeviceType::keyboard,SDLK_ESCAPE},1),"disable Song key jazz");
+    }
+    capture("song-empty-cut");
+    printf("Song OPT+EDIT and Ctrl+X cut content then remove an empty rectangle without losing clipboard\n");
+    chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--bogie-clap-only")) {
+    auto& instrument=prepareHomepageInstrument(InstrumentType::DrumSynth,"Noise Clap");
+    screenSetup(&screenInstrument,0);appDraw();
+    for(int model=0;model<3;++model)
+      require(screenInstrumentDrumSynth.onEdit(0,3,CellEditAction::increase),"Bogie model editable");
+    auto& d=instrument.chip.drumSynth;
+    require(d.engine==DrumSynthEngine::clap,"Clap selected");
+    require(drumSynthClapSlaps(d.fm)==4,"Clap starts with four hands");
+    require(screenInstrumentDrumSynth.onEdit(0,8,CellEditAction::clear),"Slaps clear handled");
+    for(int hands=1;hands<=8;++hands) {
+      require(drumSynthClapSlaps(d.fm)==hands,"Slaps edits one hand at a time");
+      require(screenInstrumentDrumSynth.onEdit(0,8,CellEditAction::increase),"Slaps increment handled");
+    }
+    require(drumSynthClapSlaps(d.fm)==8,"Slaps stops at eight hands");
+    d.noise=255;currentScreen->fullRedraw();capture("bogie-clap-eight-wide");
+    for(int hands=8;hands>1;--hands)
+      require(screenInstrumentDrumSynth.onEdit(0,8,CellEditAction::decrease),"Slaps decrement handled");
+    require(drumSynthClapSlaps(d.fm)==1,"Slaps decrements to one");
+    require(screenInstrumentDrumSynth.onEdit(0,3,CellEditAction::decrease),"leave Clap");
+    screenInstrumentDrumSynth.cursorRow=3;
+    require(screenInstrumentDrumSynth.onInput(1,keyEdit|keyRight,0),"cycle to Clap");
+    screenInstrumentDrumSynth.onInput(0,0,0);
+    require(d.engine==DrumSynthEngine::clap&&drumSynthClapSlaps(d.fm)==4,"cycling to Clap starts at four hands");
+    capture("bogie-clap-four-wide");
+    prepareHomepageInstrument(InstrumentType::DigiSophie,"Sophie");
+    screenSetup(&screenInstrument,0);
+    const auto feedback=instrument.chip.drumSynth.fm;
+    require(screenInstrumentDrumSynth.onEdit(0,8,CellEditAction::increase),"Sophie Feedback editable");
+    require(instrument.chip.drumSynth.fm==feedback+1,"Sophie retains raw Feedback editing");
+    printf("Bogie Clap counts, defaults, cycling and DigiSophie editing passed\n");
+    chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--drum-selector-only")) {
+    prepareHomepageInstrument(InstrumentType::DrumSynth,"Bogie");
+    screenSetup(&screenInstrument,0);appDraw();
+    require(instrumentCommonOnEdit(0,0,CellEditAction::increase),"advance from Bogie");
+    require(chipnomadState->project.instruments[0].type==InstrumentType::DigiSophie,"DigiSophie in Drums");
+    require(instrumentCommonOnEdit(0,0,CellEditAction::increase),"advance from DigiSophie");
+    require(chipnomadState->project.instruments[0].type==InstrumentType::Sintered,"Sintered in Drums");
+    screenSetup(&screenInstrument,0);appDraw();
+    require(screenInstrumentSintered.onEdit(0,3,CellEditAction::increase),"Sintered model editable");
+    require(chipnomadState->project.instruments[0].chip.sintered.model==SinteredModel::shard,"CREASE retains model ID");
+    capture("sintered-crease");
+    require(instrumentCommonOnEdit(0,0,CellEditAction::decrease),"reverse from Sintered");
+    require(chipnomadState->project.instruments[0].type==InstrumentType::DigiSophie,"reverse Drums navigation");
+    printf("All three Drums engines selectable\n");
+    chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--audio-wave-only")) {
+    auto& instrument=prepareHomepageInstrument(InstrumentType::SCWF,"Audio modulation");
+    instrument.modulation[0]={ModulationType::Audio,1,64,0,16,80,64,0};
+    screenSetup(&screenModulation,0);appDraw();
+    key(1,keyEdit|keyRight);key(0,0);
+    require(instrument.modulation[0].p5==(uint8_t)AudioModulationMode::wave,"Audio source starts with WAVE");
+    currentScreen->fullRedraw();appDraw();
+    for(int row=0;row<7;++row) { key(1,keyDown);key(0,0); }
+    for(int type=0;type<(int)InstrumentType::totalCount;++type) {
+      if(type==(int)InstrumentType::none || type==(int)InstrumentType::Midi) continue;
+      getInstrumentFunctions((InstrumentType)type).init(&instrument);
+      if(instrument.type==InstrumentType::none) continue;
+      instrument.modulation[0]={ModulationType::Audio,1,64,0,16,80,64,(uint8_t)AudioModulationMode::wave};
+      currentScreen->fullRedraw();appDraw();
+      for(int mode : {2,3,6,7,8,9,10}) {
+        key(1,keyEdit|keyRight);key(0,0);
+        if(instrument.modulation[0].p5!=mode)
+          printf("Audio mode mismatch: engine %d, expected %d, actual %u\n",type,mode,instrument.modulation[0].p5);
+        require(instrument.modulation[0].p5==mode,"same cross audio modes on every audio engine");
+        require(instrument.modulation[0].destination==1,"direct mode destination");
+        if(type==(int)InstrumentType::SCWF) capture(audioModulationModeName((AudioModulationMode)mode));
+      }
+      key(1,keyEdit|keyRight);key(0,0);
+      require(instrument.modulation[0].p5==(uint8_t)AudioModulationMode::vocoder,"VOCODER is last mode on every audio engine");
+      const char* pitchName=instrumentModDestinationNameForInstrument(&instrument,2);
+      require(!strcmp(pitchName,instrument.type==InstrumentType::AudioIn?"Cutoff":
+        instrument.type==InstrumentType::Layer?"L1 Cents":"Pitch"),"WAVE preserves engine destinations");
+    }
+    printf("Trk Audio separates follower and raw audio; all audio engines expose cross modes including vocoder\n");
     chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
   }
   if(argc==3 && !strcmp(argv[2],"--layer-only")) {
@@ -986,6 +3481,53 @@ int main(int argc,char** argv){
     printf("Engine collections, top-level USER and ALL Unsorted bank selection passed\n");
     fs::remove(oplPack);fs::remove(dxPack);
     printf("Factory ZIPs, all 11 USER roots, nested ZIP navigation, audition, selection and DX7 bank voices passed\n");
+    chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
+  }
+  if(argc==3 && !strcmp(argv[2],"--animated-fx-only")) {
+    appSettings.backgroundMode=BackgroundMode::plasma;
+    appSettings.backgroundIntensity=0; // Keep pixels stable while exercising animation ticks.
+    backgroundApplySettings();
+    *pSongTrack=0;*pSongRow=0;*pChainRow=0;
+    chipnomadState->project.song[0][0]=0;
+    chipnomadState->project.chains[0].rows[0].phrase=0;
+    chipnomadState->project.phrases[0].rows[0].fx[0].command=fxARP;
+    chipnomadState->project.tables[0].rows[0].fx[0].command=fxARP;
+    for (const AppScreen* page : {&screenPhrase,&screenTable}) {
+      for(int header : {0,1}) {
+        appSettings.persistentWaveform=header;
+        page->init();screenSetup(page,0);appDraw();
+        for(int column=0;column<3;++column)key(1,keyRight);
+        key(1,keyEdit|keyUp);
+        key(1,keyEdit|keyRight); // Preserve the browsed choice, not the stored command.
+        const auto before=framePixels();
+        SDL_Delay(100);appDraw();
+        const auto after=framePixels();
+        for(int y=(1+gfxGetContentRowOffset())*gfxGetCharHeight();
+            y<(18+gfxGetContentRowOffset())*gfxGetCharHeight();++y)
+          for(int x=0;x<34*gfxGetCharWidth();++x)
+            require(before[y*640+x]==after[y*640+x],"animated background preserves FX picker and selection");
+        appSettings.backgroundMode=BackgroundMode::solid;
+        const uint32_t refreshedBackground=0xff123456;
+        gfxBackgroundSetPixels(&refreshedBackground,1,1);
+        currentScreen->fullRedraw();appDraw();
+        const auto refreshed=framePixels();
+        require(refreshed.front()==refreshedBackground && refreshed.back()==refreshedBackground,
+          "FX picker refreshes the background outside its list, including the header");
+        appSettings.backgroundMode=BackgroundMode::plasma;backgroundApplySettings();
+        key(0,0);
+      }
+    }
+    screenSetup(&screenMixer,0);appDraw();
+    const auto cpuBefore=framePixels();
+    for(int frame=0;frame<3;++frame) {
+      SDL_Delay(100);appDraw();
+      const auto cpuAfter=framePixels();
+      for(int y=gfxGetContentRowOffset()*gfxGetCharHeight();
+          y<(1+gfxGetContentRowOffset())*gfxGetCharHeight();++y)
+        for(int x=31*gfxGetCharWidth();x<40*gfxGetCharWidth();++x)
+          require(cpuBefore[y*640+x]==cpuAfter[y*640+x],"animated background preserves Mixer CPU text");
+    }
+    printf("Animated FX picker and Mixer CPU redraw passed: Phrase/Table, waveform off/on\n");
     chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
   }
   if(argc==3 && !strcmp(argv[2],"--fx-only")) {
@@ -1088,7 +3630,7 @@ int main(int argc,char** argv){
   for(int fx=fxFBR;fx<=fxFBK;++fx) {
     const char* description=helpFXDescription((FX)fx,0);
     require(description&&description[0]&&strchr(description,'\n'),"native FX has title and description");
-    FXCell value{FXId(fx),0};require(helpFXHint(&value,0,0)[0],"native FX has value hint");
+    FXCell value{FXId(fx),0};require(helpFXHint(value,0,0)[0],"native FX has value hint");
   }
   for(auto type:{InstrumentType::SegaPSG,InstrumentType::GBPulse,InstrumentType::GBNoise}) {
     getInstrumentFunctions(type).init(&chipnomadState->project.instruments[0]);

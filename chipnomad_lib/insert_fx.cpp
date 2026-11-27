@@ -114,11 +114,11 @@ static const InsertDescriptor descriptors[] = {
       {"High F", "High frequency", "Hz", 2000, 14000, 182, M::exponential}}},
     {"Trance Gate",
      8,
-     {{"Pattern", "Pattern", "", 0, 63, 0, M::discrete},
+     {{"Pattern", "Pattern", "", 0, 71, 0, M::discrete},
       {"Rate", "Rate", "", 0, 14, 9, M::discrete},
-      {"Length", "Length", "steps", 0, 15, 15, M::discrete},
+      {"Length", "Length", "steps", 0, 31, 15, M::discrete},
       {"Gate", "Gate width", "%", 0, 1, 128, M::linear},
-      {"Phase", "Phase", "", 0, 15, 0, M::discrete},
+      {"Phase", "Phase", "", 0, 31, 0, M::discrete},
       {"Mode", "Mode", "", 0, 3, 0, M::discrete},
       {"Smooth", "Smooth", "%", 0, 1, 20, M::linear},
       {"Mix", "Mix", "%", 0, 1, 255, M::linear}}},
@@ -146,7 +146,44 @@ static const InsertDescriptor descriptors[] = {
       {"Mid Freq", "Mid frequency", "Hz", 400, 8000, 137, M::exponential},
       {"Mid Gain", "Side mid gain", "dB", -12, 12, 128, M::bipolar},
       {"Side High", "Side high shelf", "dB", -12, 12, 128, M::bipolar},
-      {"Mix", "Dry / wet", "%", 0, 1, 255, M::linear}}}};
+      {"Mix", "Dry / wet", "%", 0, 1, 255, M::linear}}},
+    {"Clouds Reverb", 6,
+     {{"Time", "Time", "s", 0.2f, 0.98f, 128, M::linear},
+      {"Damp", "Damping", "%", 0, 1, 128, M::linear},
+      {"LP", "Low-pass", "Hz", 20, 20000, 220, M::exponential},
+      {"HP", "High-pass", "Hz", 20, 2000, 0, M::exponential},
+      {"Mix", "Mix", "%", 0, 1, 160, M::linear},
+      {"Duck Src", "Duck source", "", 0, 8, 0, M::discrete}}},
+    {"Beads Reverb", 5,
+     {{"Time", "Time", "%", 0, 1, 128, M::linear},
+      {"Tone", "Tone", "%", 0, 1, 192, M::linear},
+      {"HP", "High-pass", "Hz", 20, 2000, 0, M::exponential},
+      {"Mix", "Mix", "%", 0, 1, 160, M::linear},
+      {"Duck Src", "Duck source", "", 0, 8, 0, M::discrete}}},
+    {"Ping-Pong", 5,
+     {{"Ticks", "Delay time", "ticks", 1, 255, 12, M::discrete},
+      {"Feedback", "Feedback", "%", 0, 0.95f, 128, M::linear},
+      {"LP", "Low-pass", "Hz", 20, 20000, 220, M::exponential},
+      {"Mix", "Mix", "%", 0, 1, 160, M::linear},
+      {"Duck Src", "Duck source", "", 0, 8, 0, M::discrete}}},
+    {"Tape Echo", 8,
+     {{"Time", "Delay time", "ticks", 0, 6, 2, M::discrete},
+      {"Heads", "Heads", "", 0, 6, 6, M::discrete},
+      {"Feedback", "Feedback", "%", 0, 0.95f, 128, M::linear},
+      {"Tone", "Tone", "%", 0, 1, 128, M::linear},
+      {"Flutter", "Flutter", "%", 0, 1, 0, M::linear},
+      {"Spring", "Spring", "%", 0, 1, 0, M::linear},
+      {"Mix", "Mix", "%", 0, 1, 160, M::linear},
+      {"Duck Src", "Duck source", "", 0, 8, 0, M::discrete}}},
+    {"Diffusing Echoverb", 8,
+     {{"Ticks", "Time", "ticks", 1, 255, 12, M::discrete},
+      {"Feedback", "Feedback", "%", 0, 0.95f, 128, M::linear},
+      {"Diffuse", "Diffusion", "%", 0, 1, 160, M::linear},
+      {"Age", "Age", "%", 0, 1, 64, M::linear},
+      {"HP", "High-pass", "Hz", 20, 2000, 0, M::exponential},
+      {"LP", "Low-pass", "Hz", 20, 20000, 220, M::exponential},
+      {"Mix", "Mix", "%", 0, 1, 160, M::linear},
+      {"Duck Src", "Duck src", "", 0, 8, 0, M::discrete}}}};
 static_assert(sizeof(descriptors) / sizeof(descriptors[0]) == insertModuleCount,
               "Stable module catalogue");
 const InsertDescriptor& insertDescriptor(int m) {
@@ -165,30 +202,24 @@ bool insertParameterActive(int m, int p, int mode) {
 bool insertParameterModulatable(int m, int p, int mode) {
   return insertParameterActive(m, p, mode) && !(m == insertFormant && p == 0);
 }
+int insertDuckSourceParameter(int m) {
+  if (m == insertCompressor) return 5;
+  return insertSpatialModule(m) ? insertDescriptor(m).count - 1 : -1;
+}
+bool insertSpatialModule(int m) {
+  return m >= insertCloudsReverb && m <= insertDiffusingEchoverb;
+}
 uint8_t insertClamp(int m, int p, int v) {
-  return std::clamp(v, 0, insertParameterMaximum(m, p));
-}
-uint8_t insertBeadsPitchValue(int semitones) {
-  semitones = std::clamp(semitones, -24, 24);
-  const int distance = (std::abs(semitones) * (semitones < 0 ? 128 : 127) + 12) / 24;
-  return 128 + (semitones < 0 ? -distance : distance);
-}
-static float beadsPitch(int value) {
-  const int sign = value < 128 ? -1 : 1;
-  const int distance = std::abs(value - 128), span = sign < 0 ? 128 : 127;
-  auto anchor = [span](int note) { return (note * span + 12) / 24; };
-  int note = distance * 24 / span;
-  if (note < 24 && distance >= anchor(note + 1)) ++note;
-  if (note == 24) return sign * 24.0f;
-  // Near-linear travel with exact semitone anchors, including both octaves.
-  return sign * (note + float(distance - anchor(note)) / (anchor(note + 1) - anchor(note)));
+  const auto& d = insertDescriptor(m);
+  const int minimum = p >= 0 && p < d.count && d.parameters[p].mapping == M::discrete
+    ? (int)d.parameters[p].minimum : 0;
+  return std::clamp(v, minimum, insertParameterMaximum(m, p));
 }
 float insertMap(int m, int p, int v) {
   const auto& d = insertDescriptor(m);
   if (p < 0 || p >= d.count) return 0;
   const auto& a = d.parameters[p];
   v = insertClamp(m, p, v);
-  if (m == insertBeads && p == 3) return beadsPitch(v);
   if (m == insertDestruction && (p == 0 || (p >= 2 && p <= 4)))
     return v <= 127 ? v / 127.0f : 1.0f + (v - 127) / 128.0f;
   if (m == insertDestruction && p == 1)
@@ -201,6 +232,14 @@ float insertMap(int m, int p, int v) {
     return v <= 128 ? v / 128.0f : 1.0f + (v - 128) / 127.0f;
   if (m == insertStereoWidth && p == 2)
     return v == 0 ? 0.0f : 40.0f * powf(10.0f, (v - 1) / 254.0f);
+  if (m == insertBeads && p == 3) {
+    const int offset = v - 128;
+    const int span = offset < 0 ? 128 : 127;
+    const int distance = std::abs(offset);
+    const int semitones = (distance * 24 + span / 2) / span;
+    const int anchor = (semitones * span + 12) / 24;
+    if (distance == anchor) return offset < 0 ? -semitones : semitones;
+  }
   float x = v / float(std::max(1, insertParameterMaximum(m, p)));
   if (a.mapping == M::discrete) return v;
   if (a.mapping == M::exponential) return a.minimum * powf(a.maximum / a.minimum, x);
@@ -219,8 +258,14 @@ void insertSelect(InsertConfig* c, int m) {
 }
 void insertEdit(InsertConfig* c, int p, int v) {
   if (p < 0 || p >= insertDescriptor(c->module).count) return;
+  if (c->module == insertTranceGate && (p == 2 || p == 4))
+    v = std::min(v, (int)tranceGatePatternLengthLimit(c->values[0]) - 1);
   c->values[p] = insertClamp(c->module, p, v);
   ++c->edits[p];
+  if (c->module == insertTranceGate && p == 0 && tranceGatePatternLengthLimit(c->values[0]) == 16) {
+    if (c->values[2] > 15) insertEdit(c, 2, 15);
+    if (c->values[4] > 15) insertEdit(c, 4, 15);
+  }
 }
 void insertDescribe(char* text, size_t size, int m, int p, int value) {
   const auto& d = insertDescriptor(m);
@@ -254,6 +299,19 @@ void insertDescribe(char* text, size_t size, int m, int p, int value) {
     snprintf(text, size, "%s", n[(int)v]);
   } else if (m == insertStereoWidth && p == 2 && value == 0) {
     snprintf(text, size, "Off");
+  } else if (insertSpatialModule(m) && p == insertDuckSourceParameter(m)) {
+    if (v == 0) snprintf(text, size, "OFF");
+    else snprintf(text, size, "Track %d", (int)v);
+  } else if (m == insertTapeEcho && (p == 0 || p == 1)) {
+    if (p == 0) {
+      static const int ticks[] = {6, 8, 12, 18, 24, 36, 48};
+      snprintf(text, size, "%d ticks", ticks[(int)v]);
+    } else {
+      static const char* names[] = {"H1", "H2", "H3", "H1+H2", "H1+H3", "H2+H3", "All"};
+      snprintf(text, size, "%s", names[(int)v]);
+    }
+  } else if ((m == insertPingPongDelay || m == insertDiffusingEchoverb) && p == 0) {
+    snprintf(text, size, "%d ticks", (int)v);
   } else if (m == insertRotary && p == 0) {
     // Keep neighboring very slow rates distinguishable in the edit hint.
     snprintf(text, size, "%.4g Hz", v);
@@ -290,7 +348,8 @@ void insertDescribe(char* text, size_t size, int m, int p, int value) {
         "Metric Flux", "Machine Prayer", "Ghost Train", "Overclock",
         "Warp Lattice", "Kinetic Dust", "Chrome Rattle", "Tension Field",
         "Rift Walker", "Echo Mosaic", "Shiver Grid", "Final Orbit"};
-    snprintf(text, size, "%02X %s", (unsigned)v, n[(int)v]);
+    if (v < tranceGateUserFirst) snprintf(text, size, "%02X %s", (unsigned)v, n[(int)v]);
+    else snprintf(text, size, "%02X AY %02X", (unsigned)v, (unsigned)v - tranceGateUserFirst);
   } else if (m == insertTranceGate && p == 1) {
     static const char* n[] = {"1/2", "1/2T", "1/2.", "1/4", "1/4T", "1/4.", "1/8", "1/8T", "1/8.", "1/16", "1/16T", "1/16.", "1/32", "1/32T", "1/32."};
     snprintf(text, size, "%s", n[(int)v]);
@@ -336,9 +395,19 @@ constexpr bool tranceGatePatternsAreUnique() {
   return true;
 }
 static_assert(tranceGatePatternsAreUnique(), "Trance Gate patterns must not be rotations or mirrors");
-bool tranceGatePatternOpen(uint8_t pattern, uint8_t length, uint32_t step) {
-  length = std::max<uint8_t>(1, std::min<uint8_t>(16, length));
-  return (tranceGatePatterns[pattern & 63] & (0x8000u >> (step % length))) != 0;
+uint32_t tranceGatePatternMask(uint8_t pattern, const uint8_t (*wavetables)[32], uint8_t length) {
+  if (pattern < tranceGateUserFirst) return (uint32_t)tranceGatePatterns[pattern] << 16;
+  if (pattern >= tranceGateUserFirst + tranceGateUserCount || !wavetables) return 0;
+  uint32_t mask = 0;
+  const uint8_t* wave = wavetables[pattern - tranceGateUserFirst];
+  for (int i = 0; i < (length > 16 ? 32 : 16); ++i)
+    if (wave[i]) mask |= 0x80000000u >> i;
+  return mask;
+}
+bool tranceGatePatternOpen(uint8_t pattern, uint8_t length, uint32_t step,
+                           const uint8_t (*wavetables)[32]) {
+  length = std::max<uint8_t>(1, std::min<uint8_t>(tranceGatePatternLengthLimit(pattern), length));
+  return (tranceGatePatternMask(pattern, wavetables, length) & (0x80000000u >> (step % length))) != 0;
 }
 float tranceGateTicksPerStep(uint8_t rate) {
   rate = std::min<uint8_t>(14, rate);
@@ -354,22 +423,23 @@ static uint32_t gateRandom(uint32_t value) {
   value *= 0x846ca68bU;
   return value ^ (value >> 16);
 }
-static bool tranceGateOpen(const uint8_t* v, uint64_t step) {
-  const int length = v[2] + 1;
+static bool tranceGateOpen(const uint8_t* v, uint64_t step, uint32_t pattern) {
+  const int length = std::min<int>(v[2] + 1, tranceGatePatternLengthLimit(v[0]));
+  const int patternLength = length > 16 ? 32 : 16;
   const int mode = v[5];
   const int span = mode == 2 && length > 1 ? length * 2 - 2 : length;
   const uint64_t loop = step / span;
   int position = (int)(step % span);
   if (mode == 1) position = length - 1 - position;
   else if (mode == 2 && position >= length) position = span - position;
-  bool bits[16];
+  bool bits[32];
   int opened = 0;
   for (int i = 0; i < length; ++i) {
-    bits[i] = (tranceGatePatterns[v[0]] & (0x8000u >> ((i - v[4] + 16) & 15))) != 0;
+    bits[i] = (pattern & (0x80000000u >> ((i - v[4] + 32) & (patternLength - 1)))) != 0;
     opened += bits[i];
   }
   if (mode == 3 && opened && opened < length) {
-    int open[16], closed[16], openCount = 0, closedCount = 0;
+    int open[32], closed[32], openCount = 0, closedCount = 0;
     for (int i = 0; i < length; ++i) {
       if (bits[i]) open[openCount++] = i;
       else closed[closedCount++] = i;
@@ -409,6 +479,7 @@ struct InsertChain::Impl {
     float wet = 0;
     bool switching = false;
     BeadsPool::Handle beads;
+    SpatialInsertPool::Handle spatial, preparedSpatial;
     FormantFilter formant;
     WorkCompressor work;
     insert_dsp::Distortion distortion;
@@ -428,11 +499,16 @@ struct InsertChain::Impl {
     Biquad eq[2][3];
     int delayWrite = 0, holdCounter = 0;
     float toneCoefficient = 1;
+    float duckEnvelope = 0;
+    size_t tailFrames = 0;
     bool eqNeutral = true;
   } slots[2];
   float rate;
   float tickRate = 50;
-  explicit Impl(float sr) : rate(sr) {
+  float duckAttack, duckRelease;
+  explicit Impl(float sr) : rate(sr),
+    duckAttack(1.0f - expf(-1.0f / (0.005f * std::max(1.0f, sr)))),
+    duckRelease(1.0f - expf(-1.0f / (0.100f * std::max(1.0f, sr)))) {
     for (auto& s : slots) {
       s.ott[0] = ott_dsp_new(sr);
       s.ott[1] = ott_dsp_new(sr);
@@ -445,9 +521,19 @@ struct InsertChain::Impl {
   }
   void resetDSP(Slot& s, int m) {
     if (m != insertBeads) s.beads = {};
+    if (insertSpatialModule(m)) {
+      if (s.preparedSpatial) s.spatial = s.preparedSpatial;
+      else if (s.module != m) s.spatial = {};
+      s.preparedSpatial = {};
+      if (s.spatial) s.spatial->reset();
+    } else {
+      s.spatial = {};
+      s.preparedSpatial = {};
+    }
     s.module = m;
     s.pending = m;
     s.dirty = true;
+    s.tailFrames = 0;
     switch (m) {
       case insertFormant:
         s.formant.reset(rate);
@@ -489,6 +575,7 @@ struct InsertChain::Impl {
     s.gateFrames = 0;
     s.gateLevel = 0;
     s.delayWrite = s.holdCounter = 0;
+    s.duckEnvelope = 0.0f;
   }
   float readDelay(const Slot& s, int channel, float samples) const {
     samples = std::max(1.0f, std::min(samples, (float)delaySize - 2));
@@ -635,7 +722,8 @@ struct InsertChain::Impl {
     memcpy(s.previous, v, 8);
     s.dirty = false;
   }
-  void process(Slot& s, float* data, int frames, const uint8_t* values, const float* sidechain) {
+  void process(Slot& s, float* data, int frames, const uint8_t* incomingValues, const float* sidechain,
+               const uint8_t (*wavetables)[32]) {
     float increment = 1.0f / std::max(1.0f, rate * 0.005f);
     for (int offset = 0; offset < frames;) {
       if (s.switching && s.wet <= 0) {
@@ -658,10 +746,13 @@ struct InsertChain::Impl {
         l[i] = std::max(-32.0f, std::min(32.0f, l[i]));
         r[i] = std::max(-32.0f, std::min(32.0f, r[i]));
       }
-      parameters(s, s.switching ? s.previous : values);
+      uint8_t values[8];
+      for (int i = 0; i < 8; ++i)
+        values[i] = insertClamp(s.module, i, s.switching ? s.previous[i] : incomingValues[i]);
+      parameters(s, values);
       float p[8];
       for (int i = 0; i < 8; ++i)
-        p[i] = insertMap(s.module, i, s.switching ? s.previous[i] : values[i]);
+        p[i] = insertMap(s.module, i, values[i]);
       float* channels[] = {l, r};
       switch (s.module) {
         case insertFormant:
@@ -669,6 +760,13 @@ struct InsertChain::Impl {
           break;
         case insertBeads:
           if (s.beads) s.beads->process(l, r, n, p);
+          break;
+        case insertCloudsReverb:
+        case insertBeadsReverb:
+        case insertPingPongDelay:
+        case insertTapeEcho:
+        case insertDiffusingEchoverb:
+          if (s.spatial) s.spatial->process(l, r, n, p, tickRate);
           break;
         case insertCompressor:
           s.work.process(l, r, n, sidechain ? sidechain + offset : nullptr);
@@ -812,7 +910,7 @@ struct InsertChain::Impl {
           const float inputGain = powf(10.0f, p[7] / 20.0f);
           const float dcPole = expf(-6.28318530718f * 20.0f / rate);
           const float meter = coefficient(3.2f, rate);       // ~50 ms RMS window
-          const float gainDown = coefficient(32.0f, rate);   // ~5 ms attenuation
+          const float gainDown = coefficient(320.0f, rate);  // ~0.5 ms attenuation, without a hard gain step
           const float gainUp = coefficient(2.0f, rate);      // ~80 ms recovery
           for (int i = 0; i < n; ++i) {
             float dry[2] = {l[i], r[i]};
@@ -858,17 +956,13 @@ struct InsertChain::Impl {
             }
             float dryPower = 0.5f * (dry[0] * dry[0] + dry[1] * dry[1]);
             float wetPower = 0.5f * (wet[0] * wet[0] + wet[1] * wet[1]);
-            float previousDryPower = s.destructionDryPower;
             s.destructionDryPower += meter * (dryPower - s.destructionDryPower);
             s.destructionWetPower += meter * (wetPower - s.destructionWetPower);
             float targetGain = s.destructionDryPower < 1.0e-6f ? 1.0f :
                 sqrtf(s.destructionDryPower / std::max(s.destructionWetPower, 1.0e-8f));
             targetGain = std::clamp(targetGain, 0.015849f, 7.94328f);
             float speed = targetGain < s.destructionGain ? gainDown : gainUp;
-            if (previousDryPower < 1.0e-6f && s.destructionDryPower >= 1.0e-6f)
-              s.destructionGain = targetGain;
-            else
-              s.destructionGain += speed * (targetGain - s.destructionGain);
+            s.destructionGain += speed * (targetGain - s.destructionGain);
             l[i] = dry[0] + p[6] * (wet[0] * s.destructionGain - dry[0]);
             r[i] = dry[1] + p[6] * (wet[1] * s.destructionGain - dry[1]);
           }
@@ -892,10 +986,17 @@ struct InsertChain::Impl {
           const float smoothSeconds = 0.0005f + 0.0300f * p[6] * p[6];
           const float smooth = 1.0f - expf(-1.0f / (rate * smoothSeconds));
           const float mix = p[7];
+          const uint32_t pattern = tranceGatePatternMask(values[0], wavetables, values[2] + 1);
+          uint64_t lastStep = UINT64_MAX;
+          bool open = false;
           for (int i = 0; i < n; ++i) {
             uint64_t step = (uint64_t)(s.gateFrames / stepFrames);
             double position = fmod(s.gateFrames, stepFrames) / stepFrames;
-            float targetGate = tranceGateOpen(values, step) && position < gate ? 1.0f : 0.0f;
+            if (step != lastStep) {
+              open = tranceGateOpen(values, step, pattern);
+              lastStep = step;
+            }
+            float targetGate = open && position < gate ? 1.0f : 0.0f;
             s.gateLevel += smooth * (targetGate - s.gateLevel);
             float gain = 1.0f + mix * (s.gateLevel - 1.0f);
             l[i] *= gain;
@@ -939,16 +1040,48 @@ struct InsertChain::Impl {
           break;
         }
       }
+      const bool spatial = insertSpatialModule(s.module);
+      const int mixParameter = spatial ? (s.module == insertCloudsReverb ? 4 :
+        (s.module == insertBeadsReverb || s.module == insertPingPongDelay) ? 3 : 6) : 0;
+      const int duckParameter = spatial ? insertDuckSourceParameter(s.module) : 0;
+      const float mix = spatial ? p[mixParameter] : 0.0f;
+      bool spatialSignal = false;
       for (int i = 0; i < n; ++i) {
+        float duck = 1.0f;
+        if (spatial) {
+          const float detector = values[duckParameter] && sidechain
+            ? fabsf(sidechain[offset + i]) : 0.0f;
+          s.duckEnvelope += (detector > s.duckEnvelope ? duckAttack : duckRelease) *
+            (detector - s.duckEnvelope);
+          duck = 1.0f / (1.0f + 4.0f * s.duckEnvelope);
+        }
         s.wet = target > s.wet ? std::min(target, s.wet + increment)
                                : std::max(target, s.wet - increment);
         for (int c = 0; c < 2; ++c) {
           float v = c ? r[i] : l[i];
+          if (spatial) {
+            const float dry = data[2 * (offset + i) + c];
+            spatialSignal |= fabsf(dry) > 0.000001f || fabsf(v) > 0.000001f;
+            v = s.spatial ? dry + mix * (v * duck - dry) : dry;
+          }
           if (!std::isfinite(v)) v = 0;
           v = std::max(-32.0f, std::min(32.0f, v));
           float& dry = data[2 * (offset + i) + c];
           dry += s.wet * (v - dry);
         }
+      }
+      if (spatial && s.spatial) {
+        float horizon = rate;
+        if (s.module == insertPingPongDelay || s.module == insertDiffusingEchoverb)
+          horizon = std::min(rate * 8.0f, rate * p[0] / tickRate) +
+            (s.module == insertDiffusingEchoverb ? rate * 2.0f : 0.0f);
+        else if (s.module == insertTapeEcho) {
+          static constexpr int ticks[] = {6, 8, 12, 18, 24, 36, 48};
+          horizon = std::min(rate * 8.0f, rate * ticks[(int)p[0]] * 3.0f / tickRate);
+          horizon = std::max(horizon, rate * 0.05f);
+        }
+        if (spatialSignal) s.tailFrames = (size_t)horizon + n;
+        else s.tailFrames = s.tailFrames > (size_t)n ? s.tailFrames - n : 0;
       }
       offset += n;
     }
@@ -963,9 +1096,13 @@ bool InsertChain::ready() const {
 void InsertChain::attachBeads(int slot, const BeadsPool::Handle& beads) {
   if (impl_ && slot >= 0 && slot < 2) impl_->slots[slot].beads = beads;
 }
-void InsertChain::reset() {
+void InsertChain::attachSpatial(int slot, const SpatialInsertPool::Handle& spatial) {
+  if (impl_ && slot >= 0 && slot < 2) impl_->slots[slot].preparedSpatial = spatial;
+}
+void InsertChain::reset(bool preserveSpatialTails) {
   if (!ready()) return;
   for (auto& s : impl_->slots) {
+    if (preserveSpatialTails && insertSpatialModule(s.module) && s.spatial) continue;
     impl_->resetDSP(s, s.config.module);
     s.wet = 0;
     s.switching = false;
@@ -989,6 +1126,10 @@ uint16_t InsertChain::sync(const InsertConfig c[2], InsertAutomation* a, bool re
     // Muted/hidden tracks do not run process(), so a removed instance cannot
     // wait for a fade there. Keep selected/bypassed Beads and its history intact.
     if (c[slot].module != insertBeads && (!rendered || s.wet == 0)) s.beads = {};
+    if (!insertSpatialModule(c[slot].module) && (!rendered || s.wet == 0))
+      s.preparedSpatial = {};
+    if (c[slot].module != s.module && (!rendered || s.wet == 0))
+      s.spatial = {};
     if (c[slot].module != s.config.module || c[slot].selection != s.config.selection) {
       a->valid[slot] = 0;
       cleared |= 0xffu << (slot * 8);
@@ -1010,8 +1151,16 @@ bool InsertChain::active() const {
     if (s.config.module || s.module || s.switching) return true;
   return false;
 }
-void InsertChain::process(float* data, int frames, const uint8_t v[2][8], const float* sidechain[2]) {
+bool InsertChain::tailActive() const {
+  if (!ready()) return false;
+  for (const auto& s : impl_->slots)
+    if (!s.config.bypass && s.spatial && s.tailFrames &&
+        s.previous[insertDescriptor(s.module).count - 2]) return true;
+  return false;
+}
+void InsertChain::process(float* data, int frames, const uint8_t v[2][8], const float* sidechain[2],
+                          const uint8_t (*wavetables)[32]) {
   if (!ready()) return;
   for (int slot = 0; slot < 2; ++slot)
-    impl_->process(impl_->slots[slot], data, frames, v[slot], sidechain ? sidechain[slot] : nullptr);
+    impl_->process(impl_->slots[slot], data, frames, v[slot], sidechain ? sidechain[slot] : nullptr, wavetables);
 }

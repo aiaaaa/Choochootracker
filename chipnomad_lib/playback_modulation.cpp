@@ -2,6 +2,7 @@
 #include "synth/multimode_filter.h"
 #include "utils.h"
 #include <math.h>
+#include <cmath>
 #include <stdint.h>
 
 // Modulation range: 255 * 127 = 32385
@@ -316,8 +317,9 @@ static void handleLFOnoteOff(PlaybackModState* state) {
 
 
 
-void playbackModInit(PlaybackModState* state, Modulation* mod) {
+void playbackModInit(PlaybackModState* state, const Modulation* mod) {
   state->modulation = mod;
+  state->stoppedModulation = nullptr;
   state->amountOffset = 0;
   state->p1Offset = 0;
   state->p2Offset = 0;
@@ -331,6 +333,7 @@ void playbackModInit(PlaybackModState* state, Modulation* mod) {
   state->data2 = 0;
   state->outValue = 0;
   state->phase = 0.0f;
+  if (mod->type == ModulationType::Audio) state->audio = {};
 
   // Cache type and p2 (LFO trigger mode) for change detection
   state->cachedType = GET_TYPE(state);
@@ -355,16 +358,43 @@ void playbackModSetAYWavetables(PlaybackModState* state, const uint8_t (*ayWavet
 }
 
 void playbackModRestart(PlaybackModState* state) {
-  if (!state->modulation ||
-      !modulationIsTickLFO(GET_TYPE(state)) &&
-      !(GET_TYPE(state) == ModulationType::Sequence &&
-        state->modulation->p1 == static_cast<uint8_t>(SequenceSource::tranceGate))) return;
+  const Modulation* definition = state->modulation ? state->modulation : state->stoppedModulation;
+  if (!definition ||
+      (!modulationIsTickLFO(definition->type) &&
+       !(definition->type == ModulationType::Sequence &&
+         definition->p1 == static_cast<uint8_t>(SequenceSource::tranceGate)))) return;
+  if (state->stoppedModulation) {
+    state->modulation = state->stoppedModulation;
+    state->stoppedModulation = nullptr;
+  }
   state->counter = 0;
   state->step = 0;
   state->outValue = 0;
 }
 
+void playbackModKill(PlaybackModState* state) {
+  // An absent source bypasses absolute envelopes as well as additive modulation.
+  if (state->modulation) state->stoppedModulation = state->modulation;
+  state->modulation = nullptr;
+  state->outValue = 0;
+}
+
+void playbackModRetrigger(PlaybackModState* state) {
+  const Modulation* definition = state->modulation ? state->modulation : state->stoppedModulation;
+  if (!definition) return;
+  const auto saved = *state;
+  playbackModInit(state, definition);
+  state->ayWavetables = saved.ayWavetables;
+  state->amountOffset = saved.amountOffset;
+  state->p1Offset = saved.p1Offset;
+  state->p2Offset = saved.p2Offset;
+  state->p3Offset = saved.p3Offset;
+  state->p4Offset = saved.p4Offset;
+  state->p5Offset = saved.p5Offset;
+}
+
 void playbackModNext(PlaybackModState* state) {
+  if (!state->modulation) return;
   // Check if type or LFO trigger mode changed - reinitialize if so
   ModulationType currentType = GET_TYPE(state);
   uint8_t currentP2 = GET_P2(state);
@@ -394,6 +424,8 @@ void playbackModNext(PlaybackModState* state) {
     case ModulationType::SLFO:
       handleLFO(state, (uint16_t)GET_P3(state) * (GET_P4(state) ? GET_P4(state) : 1));
       break;
+    case ModulationType::Audio:
+      break;
     default:
       state->outValue = 0;
       break;
@@ -401,6 +433,7 @@ void playbackModNext(PlaybackModState* state) {
 }
 
 void playbackModNoteOff(PlaybackModState* state) {
+  if (!state->modulation) return;
   switch (GET_TYPE(state)) {
     case ModulationType::ADSR:
       handleADSRnoteOff(state);
@@ -480,6 +513,42 @@ void playbackModNextAudioFrames(PlaybackModState* state, float sampleRate, int f
 
 void playbackModNextAudio(PlaybackModState* state, float sampleRate) {
   playbackModNextAudioFrames(state, sampleRate, 1);
+}
+
+int playbackModAudioSource(const PlaybackModState* state) {
+  return clampInt(GET_P1(state), 0, PROJECT_MAX_TRACKS - 1);
+}
+
+AudioModulationMode playbackModAudioMode(const PlaybackModState* state) {
+  return audioModulationMode(*state->modulation);
+}
+
+float playbackModAudioSample(const PlaybackModState* state, float sample) {
+  const float input = std::isfinite(sample) ? sample * GET_P4(state) / 64.0f : 0.0f;
+  const int amount = GET_AMOUNT(state);
+  return fmaxf(-1.0f, fminf(1.0f, input)) * amount / (amount < 0 ? 128.0f : 127.0f);
+}
+
+void playbackModNextAudioEnvelope(PlaybackModState* state, float sampleRate, int frames, float peak) {
+  if (!state->modulation || GET_TYPE(state) != ModulationType::Audio ||
+      GET_DESTINATION(state) == 0 || sampleRate <= 0 || frames <= 0) return;
+  if (state->cachedType != ModulationType::Audio) playbackModInit(state, (Modulation*)state->modulation);
+  auto& follower = state->audio;
+  const uint8_t attack = GET_P2(state), release = GET_P3(state);
+  if (follower.sampleRate != sampleRate || follower.frames != frames ||
+      follower.attack != attack || follower.release != release) {
+    const float duration = frames / sampleRate;
+    follower.attackCoefficient = attack ? expf(-duration / modulationAudioTimeSeconds(attack)) : 0.0f;
+    follower.releaseCoefficient = release ? expf(-duration / modulationAudioTimeSeconds(release)) : 0.0f;
+    follower.sampleRate = sampleRate;
+    follower.frames = frames;
+    follower.attack = attack;
+    follower.release = release;
+  }
+  const float target = fminf(1.0f, fmaxf(0.0f, peak) * GET_P4(state) / 64.0f);
+  const float coefficient = target > follower.level ? follower.attackCoefficient : follower.releaseCoefficient;
+  follower.level = target + (follower.level - target) * coefficient;
+  state->outValue = (int16_t)(follower.level * MOD_MAX_RANGE_F * GET_AMOUNT(state) / 127.0f);
 }
 
 int16_t playbackModScaleToRange(int16_t modValue, int16_t maxAmplitude) {

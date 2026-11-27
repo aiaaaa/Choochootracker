@@ -4,6 +4,7 @@
 #include <vector>
 
 extern char mockGfxCells[20][40];
+extern int mockGfxColors[20][40];
 extern int mockTextRight, mockTextBottom;
 extern int mockCursorX, mockCursorY, mockCursorWidth;
 extern int mockQuitTriggered;
@@ -13,8 +14,11 @@ extern const char* mockBrowserExtension;
 extern int mockLastInputKeys;
 
 extern int mockAudioCpuLoad;
+extern uint8_t mockPhraseMidiInstrument;
+extern uint8_t mockTableMidiInstrument, mockPoolMidiInstrument;
 extern int mockEnvelopePreviewCount;
 extern int mockBitmapDrawCount, mockBitmapDrawRow;
+extern std::vector<uint8_t> mockScopePixels;
 extern int mockAudioReconfigureResult, mockAudioReconfigureCalls, mockAudioReconfigureRate, mockAudioReconfigureSize, mockAudioCpuLoad;
 extern int mockAudioRestartResult, mockAudioRestartCalls;
 extern std::vector<std::string> mockAudioOutputNames, mockAudioOutputAttempts;

@@ -50,7 +50,7 @@ jobs:
         with:
           node-version: '22'
       - name: Check Lucky relay and browser storage
-        run: node --test tools/test_lucky_relay.cjs tools/test_web_storage.cjs
+        run: node --test tools/test_lucky_relay.cjs tools/test_web_storage.cjs web/tests/*.cjs
       - name: Deploy the validated bundle
         if: env.DEPLOY_TARGET != 'build'
         env:

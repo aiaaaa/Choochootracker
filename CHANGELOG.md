@@ -1,5 +1,124 @@
 # ChooChooTracker changelog
 
+## v1.0.26-alpha (draft)
+
+Changes since v1.0.25-alpha.
+
+- Add spatial insert effects with track sidechain ducking, plus an experimental
+  SNDStation package for TrimUI Smart Pro with local volume and rotation controls.
+- Audition WAV files in the browser while holding PLAY. Support multiple game
+  controllers at once and improve audio capture, sidebar visuals and tap tempo.
+- Improve NextUI H700 support and experimental USB audio input while preserving
+  console audio output; clarify sampling setup and PortMaster installation.
+- Align Simplified Song creation with Classic defaults, improve Classic slot
+  allocation and picker behavior, and refine controller navigation and NTH hints.
+- Align application, Android, F-Droid and NextUI Pak versions at 1.0.26-alpha;
+  increment Android version code to 26.
+
+Alpha release: back up projects before upgrading. SNDStation is experimental;
+rendering performance is still under investigation.
+
+## v1.0.25-alpha (November 18, 2026)
+
+Changes since v1.0.24-alpha.
+
+- Add Launchpad Mini MK3 song-grid navigation, scene launch, playback, recording
+  and urgent controls, with input tracking and an optional hardware test Pak.
+- Add experimental stereo Link Audio streaming and receive, with adjustable
+  compensation and improved handheld audio continuity. Fix gaps in internal
+  Audio In routing and stabilize MIDI input and launch boundaries.
+- Add bounded undo/redo for Phrase, Chain, Song and Table editing. Record mapped
+  MIDI CC changes as phrase FX and retry recording when an FX row is full.
+- Allocate and copy Simplified patterns independently per track, while keeping
+  per-track instruments and track IDs stable when switching editing modes.
+- Extend AY Trance Gate presets to 32 steps, keep user gates running across
+  notes and align playback with edited preset patterns.
+- Add curved parameter transitions and modulation trigger/retrigger behavior.
+  Reduce synth retrigger/cut clicks, soften ADSR defaults, stabilize Layer
+  modulation and Audio In retriggers, and correct Beads semitone tuning.
+- Add M8-style `NTH` loop conditions: Phrase nibbles gate cells left/right of
+  the command, while Table values gate columns to its left.
+- Fix Layer TLT glitches at extreme values by removing the nonlinear low-value
+  drive stage while retaining the lightweight per-track Tilt filter.
+- Use the theme cursor color for focused values across screens, and consume
+  Project/Settings edit input locally so A does not fall back to Song.
+- Allocate new Classic chains and phrases in one-based track banks. Remember
+  the last MIDI CC destination, theme and font while the app stays open.
+- Improve PortMaster and NextUI metadata, source licensing, duplicate gamepad
+  input handling, cover art and launcher packaging. Add four retro/readable
+  fonts and update Web showcases and distribution assets.
+- Align application, NextUI Pak and Android version names at 1.0.25-alpha;
+  increment Android version code to 25 and prepare the matching F-Droid build.
+
+## v1.0.24-alpha (November 10, 2026)
+
+Changes since v1.0.23-alpha.
+
+- Add MIDI note recording using REC: stopped Phrase step entry, live Quantized
+  and Free recording, velocity and NOTE OFF. Auto Channel follows
+  editor context and unique instrument/track associations without moving the UI.
+- Audition highlighted samples, wavetables, native/FM presets and SoundFont/SFZ/EXS
+  presets through Auto MIDI while stopped, without committing selections or
+  writing phrases. Preserve pitch, velocity, release and cancellation.
+- Unify Simplified editing around automatic bar isolation in the canonical
+  arrangement. Switch Classic/Simplified/Groovebox without converting projects;
+  add pattern length defaults and merge-up actions in Song and Chain.
+- Add track audio envelope following and WAVE, AM, RING, DIODE, FOLD, XOR,
+  COMPARE and formant-preserving VOCODER cross-modulation. Muted sources remain
+  available to modulation; changing a source clears its old route and depth.
+- Add Fatty, the modern 808 bass engine, and DigiSophie drum models. Improve
+  Fatty transient handling, release and bounce stability; redesign Bogie Clap
+  with retriggered hands and an independent tail.
+- Add diffusing Echoverb, looping EUC and persistent REP/RTO sequencer commands,
+  contextual FX hints and cross-platform export controls, including Web.
+- Fix stopped MIDI audition transport counters, pending editor navigation,
+  volume-slide scaling, slow-tempo WAV export, insert transitions, Song
+  selections and playback sequencing.
+- Keep motion DEL limited to matching stick-destination FX; preserve notes,
+  instruments, velocity, MIDI note delay and unrelated FX.
+- Improve handheld remapping and console-only stick calibration; fix ROCKNIX
+  Select input, Android working-folder BMP loading and F-Droid source builds.
+- Add experimental universal Intel/Apple Silicon macOS packages, validated on
+  both architectures. Improve PortMaster asset extraction and Library packaging,
+  preserve writable macOS resources and reduce unnecessary Layer processing.
+- Align application, NextUI Pak and Android version names at 1.0.24-alpha;
+  increment Android version code to 24.
+
+Compatibility: existing Bogie Clap presets still load but sound different;
+their Noise and FM/ToneMix controls now mean Width and Slaps. Experimental
+projects using the removed engine-specific audio FM/PM modes are rejected
+explicitly rather than silently changing sound. Back up projects before upgrading.
+
+## v1.0.23-alpha (draft)
+
+Changes since v1.0.21-alpha, including the v1.0.22-alpha NextUI hotfix.
+
+- Add Layer instruments combining up to three referenced instruments, with
+  independent tuning, level and modulation, and a Stereo Width insert.
+- Add master EQ and technical instrument EQ presets in banks 01-14 for new
+  projects; bank 00 stays flat and existing projects remain unchanged.
+- Add Sintered gate mode for sustained notes, clearer model-specific modulation
+  labels and insert parameter descriptions, and preserve modulation assignments
+  when changing instrument engines.
+- Expand MIDI CC mapping to 64 rows per project, improve destination selection
+  and controller learning, and support momentary-button toggles.
+- Add customizable animated backgrounds using theme accent colors, battery
+  percentage/runtime displays, and a playback counter visibility setting.
+- Add a Song-context minimap on the Chain screen, toggled with a persistent
+  OPT double tap; fix Windows tracker rendering after resizing.
+- Improve startup time, audio callback and input routing, filter coefficient
+  caching, mono sample playback, sampler grain windows and block rendering.
+- Fix audio output cycling around unavailable devices and Android background
+  audio continuity.
+- Add the NextUI Pak Store package for TrimUI Brick and Smart Pro, fix controls
+  and button labels, add short-Power-press suspend, and fix battery detection.
+- Restore the known Miyoo SDL runtime and allow release archive refreshes.
+- Add F-Droid metadata and Android listing resources, web font-generation
+  resources, and consolidate tests with a faster test build target.
+- Align the application, Android version name/code and Pak metadata on release
+  23. Release downloads cover Windows, Android, Linux AppImage, Raspberry Pi,
+  PortMaster, NextUI, MiyooPorts and Web.
+
 ## v1.0.19-alpha (October 19, 2026)
 
 - Added SoundFont instruments with collection browsing and Lane FX, plus

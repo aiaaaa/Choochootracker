@@ -5,6 +5,7 @@
 #include "corelib_audio.h"
 #include "corelib_file.h"
 #include "chipnomad_lib.h"
+#include "audio_manager.h"
 #include "opl_patch.h"
 #include "four_op_patch.h"
 #include "dx7_patch.h"
@@ -121,6 +122,18 @@ void preview(int index,bool held){
   else stopPreview();
   audioUnlock();
 }
+int prepareMidi(int index) {
+  Instrument patch{};
+  if (!candidate(index, patch)) {
+    screenMessage(MESSAGE_TIME_ERROR, "Preset could not load");
+    return -1;
+  }
+  if (audioManager.preparePreviewInstrument(&chipnomadState->project, cInstrument, &patch)) {
+    screenMessage(MESSAGE_TIME_ERROR, "Cannot prepare preset audition");
+    return -1;
+  }
+  return 1;
+}
 void cancel(){stopPreview();if(importing)bankFilter=bankBeforeImport;importing=false;screenSetup(&screenInstrument,cInstrument);}
 void cancelSounds(){cancel();}
 bool matchesCollection(int index){
@@ -183,7 +196,7 @@ void showSounds(){
       list.push_back({userSounds[i].name.c_str(),int(catalog.size()+i),nullptr,0});
     if(list.empty())list.push_back({"(No compatible presets)",-1,nullptr,0});
     char title[32];snprintf(title,sizeof(title),"%s PRESETS",instrumentTypeName(current()->type));
-    selectionPopupSetup(title,list.data(),int(list.size()),selected(),select,cancelSounds,true,preview);
+    selectionPopupSetup(title,list.data(),int(list.size()),selected(),select,cancelSounds,true,preview,false,false,nullptr,false,prepareMidi);
     screenSetup(&screenSelectionPopup,0);return;
   }
   categoryNames={"All"};
@@ -196,7 +209,7 @@ void showSounds(){
     if(c==0||categoryNames[c]=="Unsorted")sounds[c].push_back({userSounds[i].name.c_str(),int(catalog.size()+i),nullptr,0,userSounds[i].path.c_str()});
   for(size_t c=0;c<categoryNames.size();++c)categoryItems.push_back({categoryNames[c].c_str(),-1,sounds[c].data(),int(sounds[c].size())});
   char title[32];snprintf(title,sizeof(title),"%s PRESETS",instrumentTypeName(importing?InstrumentType::DX7:current()->type));
-  selectionPopupSetup(title,categoryItems.data(),categoryItems.size(),selected(),select,cancelSounds,false,preview);screenSetup(&screenSelectionPopup,0);
+  selectionPopupSetup(title,categoryItems.data(),categoryItems.size(),selected(),select,cancelSounds,false,preview,false,false,nullptr,false,prepareMidi);screenSetup(&screenSelectionPopup,0);
 }
 int sidField(int col,int row){
  if(row==5)return col?sidPulse:sidWave;
@@ -248,7 +261,7 @@ void drawCursor(int col,int row){
 }
 void drawField(int col,int row,CellState state){
  if(sid()&&row==4&&col==1){
-  gfxSetFgColor(state==CellState::focus?appSettings.colorScheme.textValue:appSettings.colorScheme.textInfo);
+  gfxSetFgColor(state==CellState::focus?appSettings.colorScheme.cursor:appSettings.colorScheme.textInfo);
   gfxClearRect(28,7,4,1);gfxPrint(28,7,"EDIT");return;
  }
  if(sid()&&row>=5){
@@ -269,7 +282,7 @@ void drawField(int col,int row,CellState state){
  }
  if(row==6){instrumentFMToneDrawField(col,state);return;}if(row>=7){instrumentFMAmpDrawField(col,row-7,state);return;}
  if(row<3){instrumentCommonDrawField(col,row,state);return;}
- if(row==5&&col==1){gfxSetFgColor(state==CellState::focus?appSettings.colorScheme.textValue:appSettings.colorScheme.textInfo);gfxClearRect(kColumnNameX[1],9,4,1);gfxPrint(kColumnNameX[1],9,"EDIT");return;}
+ if(row==5&&col==1){gfxSetFgColor(state==CellState::focus?appSettings.colorScheme.cursor:appSettings.colorScheme.textInfo);gfxClearRect(kColumnNameX[1],9,4,1);gfxPrint(kColumnNameX[1],9,"EDIT");return;}
  // The selected field's label lights up with its value.
  const int x=kColumnValueX[0],y=row==3?6:row==4?7:9;
  fieldDrawLabel(0,y,row==3?"Bank":row==4?"Preset":"Fine",state);

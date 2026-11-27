@@ -4,6 +4,7 @@
 #include "chipnomad_lib.h"
 #include "corelib/corelib_input.h"
 #include "corelib_mainloop.h"
+#include "midi/midi_recording.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,7 +40,7 @@ struct ColorScheme {
   int warning;
 };
 
-// Key mapping: 10 buttons × 3 keys each
+// Key mapping: 13 actions, three physical inputs each.
 struct KeyMapping {
   InputCode keyUp[3];
   InputCode keyDown[3];
@@ -52,11 +53,19 @@ struct KeyMapping {
   InputCode keyMotionLive[3];
   InputCode keyMotionRecord[3];
   InputCode keyMotionErase[3];
+  InputCode keyUndo[3];
+  InputCode keyRedo[3];
 };
 
 enum class StickLiveMode { hold, toggle, free };
 enum class TrackVisualMode : uint8_t { detailed, audio };
 struct TrackVisualSettings { TrackVisualMode mode = TrackVisualMode::detailed; };
+enum class BackgroundMode : uint8_t {
+  solid, image, plasma, stars, waves, tunnel, metaballs, spectrum, rain, moire
+};
+enum class BackgroundLayout : uint8_t { stretch, tile };
+enum class BackgroundTint : uint8_t { automatic, original, tinted };
+enum class BackgroundResolution : uint8_t { low, medium, high, ultra };
 
 // Saved clock source; legacy midiClockMode settings remain readable.
 enum class ClockSource : int { internal = 0, midiClock = 1 };
@@ -112,6 +121,7 @@ struct AppSettings {
   uint8_t playbackCounterMode; // 0 = bars, 1 = elapsed time, 2 = off
   uint8_t playbackBarRows;
   uint8_t playbackBarTicks;
+  int chainMinimap;
   // Port indices are runtime-only (not saved): enumeration order isn't
   // stable across reboots/replugging. -1 = off. What IS saved is each
   // device's name (below); appSetup() resolves it back to a live index on
@@ -126,6 +136,9 @@ struct AppSettings {
   uint8_t midiSendClock;
   uint8_t midiSendTransport;
   uint8_t midiOutputDelayMs;
+  uint8_t midiAutoChannel; // 0 = off, 1-16 = selected instrument, before channel mapping.
+  MidiRecordMode midiRecordMode;
+  uint8_t launchpadMiniMk3Enabled; // Dedicated Launchpad Mini MK3 pattern grid; off by default.
   // Saved to settings.txt: which instrument a MIDI-in note on a given
   // channel (0-15) plays during preview, e.g. channel 0 -> instrument 5.
   // -1 = channel not assigned (falls back to the currently selected
@@ -138,6 +151,19 @@ struct AppSettings {
   uint8_t touchHaptics; // Android touch controls: request the system haptic feedback
   uint8_t bootScreenNight; // 0 = original art; 1 = mellow night title
   uint8_t cursorBrackets; // 0 = line under the field; 1 = corner brackets
+  BackgroundMode backgroundMode;
+  BackgroundLayout backgroundLayout;
+  BackgroundTint backgroundTint;
+  uint8_t backgroundIntensity;
+  uint8_t backgroundSpeed;
+  uint8_t backgroundReaction;
+  BackgroundResolution backgroundResolution;
+  // Simplified "patterns" view. The per-project viewMode is stored in the
+  // .cnm header; defaultPatternLength only controls the length for new
+  // patterns and defaultViewMode the mode new projects start in (the active
+  // mode can be switched later in the View window with a full conversion).
+  uint8_t defaultPatternLength;  // 1..16 — default length for new patterns
+  uint8_t defaultViewMode;       // 0 classic, 1 simplified — mode for new projects
   KeyMapping keyMapping;
   ColorScheme colorScheme;
   char themeName[THEME_NAME_LENGTH + 1];
@@ -148,6 +174,8 @@ struct AppSettings {
   char themePath[PATH_LENGTH + 1];
   char fontPath[PATH_LENGTH + 1];
   char fontFolderPath[PATH_LENGTH + 1];
+  char backgroundImagePath[PATH_LENGTH + 1];
+  char backgroundFolderPath[PATH_LENGTH + 1];
   char samplePath[PATH_LENGTH + 1];
   char exportPath[PATH_LENGTH + 1]; // Custom export folder; empty = default
   char exportLastFolder[FILENAME_LENGTH + 1]; // Last default-scheme export folder (for rename on save)

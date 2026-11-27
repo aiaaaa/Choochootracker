@@ -103,13 +103,24 @@ Use a keyboard or gamepad on desktop, or the on-screen controls on mobile device
 
 ### 🕹️ Handheld consoles — PortMaster
 
-ChooChooTracker supports PortMaster-compatible Linux handhelds.
+Open the **PortMaster** app on your handheld, search for
+[ChooChooTracker](https://portmaster.games/port/?name=choochootracker), and
+select **Install**. Then launch ChooChooTracker from your console's Ports menu.
 
-1. Download the latest PortMaster package.
-2. Extract the package into your device's `ports` directory.
-3. Launch ChooChooTracker from your console's Ports menu.
+For manual installation, download the PortMaster ZIP from
+[GitHub Releases](https://github.com/paiheulevrai/Choochootracker/releases)
+and extract it into your device's `ports` directory.
 
 Tested on ArkOS, DarkOs, Knulli, amberElec, Anbernic and TrimUI devices, among others.
+
+### 🚂 NextUI — TrimUI Brick / Smart Pro and Anbernic RG XX
+
+ChooChooTracker is also distributed as a NextUI tool Pak. Install
+`ChooChooTracker` from Pak Store, or extract its contents into the matching
+platform folder on the SD card:
+
+- TrimUI Brick / Smart Pro: `Tools/tg5040/ChooChooTracker.pak`
+- Anbernic RG XX (H700), including RG34XX: `Tools/h700/ChooChooTracker.pak`
 
 ### 🕹️ Miyoo Mini / Mini Plus
 
@@ -120,6 +131,11 @@ Tested on ArkOS, DarkOs, Knulli, amberElec, Anbernic and TrimUI devices, among o
 ### 💻 Desktop
 
 Native Windows builds and appImage are available for desktop use, development and testing.
+
+**macOS (experimental):** universal Apple Silicon + Intel packages target
+macOS 11+. SDL2 and runtime assets are included. Packages are ad-hoc signed,
+not notarized; see the [installation notes](docs/USER_MANUAL.md#macos-experimental)
+for Gatekeeper and user-file locations. Availability can vary between releases.
 
 ### 📱 Android
 

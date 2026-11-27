@@ -286,7 +286,7 @@ static void drawField(int col, int row, CellState state) {
   int y = rowToY(row);
 
   if (row == 3) {
-    gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textValue : appSettings.colorScheme.textDefault);
+    gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.cursor : appSettings.colorScheme.textDefault);
     if (col == 0) {
       // Load button
       gfxPrint(COL_LEFT_VAL, y, "Load");
@@ -354,7 +354,7 @@ static int onEdit(int col, int row, CellEditAction action) {
     if (col == 0) {
       // Load sample
       fileBrowserSetupWithPreview("LOAD SAMPLE", ".wav", appSettings.samplePath,
-        onSampleLoaded, onSampleCancelled, onSamplePreview);
+        onSampleLoaded, onSampleCancelled, onSamplePreview, 0);
       screenSetup(&screenFileBrowser, 0);
     } else if (col == 1) {
       // Lift sample to zero

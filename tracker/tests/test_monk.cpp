@@ -38,6 +38,17 @@ TEST_CASE("MonkSynth renders all vowel landmarks at supported playback rates") {
   }
 }
 
+TEST_CASE("MonkSynth retains its established output level without an extra 20 dB boost") {
+  auto voice = std::make_unique<MonkSynthVoice>();
+  auto i = monkInstrument();
+  voice->init(48000);
+  voice->configure(&i.chip.monk, 6000, 1);
+  voice->noteOn();
+  std::vector<float> audio(12000);
+  voice->renderMono(audio.data(), audio.size());
+  CHECK(std::sqrt(energy(audio) / audio.size()) == doctest::Approx(.109561).epsilon(.02));
+}
+
 TEST_CASE("MonkSynth tone and motion controls alter the native sound") {
   for (int parameter=0;parameter<monkParameterCount;++parameter) {
     CAPTURE(parameter);
@@ -112,8 +123,8 @@ TEST_CASE("MonkSynth prepares engines only for projects with Monk instruments") 
 }
 
 TEST_CASE("MonkSynth instrument and song save every control and preserve old IDs") {
-  CHECK(int(InstrumentType::SQ80ESQ)==28);CHECK(int(InstrumentType::Monk)==29);
-  CHECK(fxEXT==253);CHECK(fxTotalCount>fxEXT); // New commands may append; saved IDs cannot move.
+  CHECK(int(InstrumentType::SoundFont)==28);CHECK(int(InstrumentType::Monk)==29);
+  CHECK(fxFSU==253);CHECK(fxMUV==254);CHECK(fxMLV==259); // New commands may append; saved IDs cannot move.
   fillFXNames();
   auto p=std::make_unique<Project>(),q=std::make_unique<Project>();projectInit(p.get());projectInit(q.get());
   REQUIRE(projectLoad(p.get(),"packaging/common/projects/gm-midi-demo.cct")==0);

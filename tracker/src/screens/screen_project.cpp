@@ -6,6 +6,8 @@
 #include "utils.h"
 #include "chipnomad_lib.h"
 #include "project_utils.h"
+#include "pattern_utils.h"
+#include "screen_groovebox.h"
 #include "pitch_table_utils.h"
 #include "version.h"
 #include "audio_manager.h"
@@ -21,10 +23,12 @@
 #include "screens/screen_fur_channels.h"
 #include "string_utils.h"
 #include "midi/midi_router.h"
+#include "synth/instrument_eq.h"
 #include <string.h>
 #include <strings.h>
 
 #include <initializer_list>
+#include <chrono>
 
 #ifdef WEB_BUILD
 #include <emscripten/emscripten.h>
@@ -48,6 +52,7 @@ static int editingStringLength = 0;
 // with a fractional tempo (e.g. 59 Hz = 147.5 BPM) display rounded and snap
 // to a whole BPM on the first tempo edit; untouched projects save unchanged.
 static uint16_t bpmValue = 125;
+static ProjectTapTempo tapTempo;
 // Clock source row: 0 = Internal, 1 = MIDI Clock.
 static uint8_t clockSourceMirror = 0;
 
@@ -147,10 +152,17 @@ int projectLoadFromPath(const char* path) {
     loadResult = projectLoad(replacement.get(), path);
   }
 
+  bool legacySimplified = loadResult == 0 && replacement->viewMode == ViewMode::simplified;
+  if (legacySimplified && convertPatternsToChains(replacement.get()) != 0) {
+    snprintf(projectFileError, 40, "Simplified import: slots full");
+    loadResult = 1;
+  }
   if (loadResult == 0) {
     char loadedTitle[PROJECT_TITLE_LENGTH + 1];
     snprintf(loadedTitle, sizeof(loadedTitle), "%s", replacement->title);
     audioManager.replaceProject(replacement.get());
+    grooveboxEditorActive = false;
+    canonicalSimplifiedActive = legacySimplified || appSettings.defaultViewMode == 1;
     autosaveLoadFailed = 0;
     projectModified = 0; // Clear modified flag after loading
 
@@ -294,18 +306,6 @@ static void doLoadProject(void) {
   screenSetup(&screenFileBrowser, 0);
 }
 
-static void doNewProject(void) {
-  auto replacement = std::make_unique<Project>();
-  projectInitAY(replacement.get());
-  audioManager.replaceProject(replacement.get());
-  projectModified = 0;
-  appSettings.projectFilename[0] = 0;
-  exportResetFolderTracking();
-  settingsSave();
-  screensInitAll();
-  screenSetup(projectReturnScreen, 0);
-}
-
 void projectOpenFromScreen(const AppScreen* returnScreen) {
   projectReturnScreen = returnScreen ? returnScreen : &screenProject;
   doLoadProject();
@@ -316,6 +316,23 @@ void projectOpenFromScreenAtPath(const AppScreen* returnScreen, const char* path
   fileBrowserSetup("LOAD PROJECT", PROJECT_LOAD_EXTENSIONS, path,
     onProjectLoaded, onProjectCancelled);
   screenSetup(&screenFileBrowser, 0);
+}
+
+// All new projects use canonical chains; the default chooses only the editor.
+static void doNewProject(void) {
+  Project replacement;
+  projectInitAY(&replacement);
+  instrumentEQInitPresets(&replacement);
+  replacement.viewMode = ViewMode::classic;
+  audioManager.replaceProject(&replacement);
+  grooveboxEditorActive = false;
+  canonicalSimplifiedActive = appSettings.defaultViewMode == 1;
+  projectModified = 0;
+  appSettings.projectFilename[0] = 0;
+  exportResetFolderTracking();
+  settingsSave();
+  screensInitAll();
+  screenSetup(projectReturnScreen, 0);
 }
 
 void projectCreateNewFromScreen(const AppScreen* returnScreen) {
@@ -339,6 +356,7 @@ static ScreenData* projectScreen(void) {
 }
 
 static void setup(int input) {
+  tapTempo.reset();
   isCharEdit = 0;
   editingString = NULL;
   editingStringLength = 0;
@@ -364,10 +382,12 @@ static int liveClockBpm(void) {
 static void draw(void) {
   if (!clockSourceMirror) return;
   ScreenData* screen = projectScreen();
-  for (int row : {5, 7}) {
-    const bool focused = screen->cursorRow == row;
-    projectCommonDrawField(0, row, focused ? CellState::focus : CellState::normal);
-    if (focused) screen->drawCursor(screen->cursorCol, row);
+  for (int row : {4}) {
+    for (int col = 0; col < projectCommonColumnCount(row); ++col) {
+      const bool focused = screen->cursorRow == row && screen->cursorCol == col;
+      projectCommonDrawField(col, row, focused ? CellState::focus : CellState::normal);
+      if (focused) screen->drawCursor(col, row);
+    }
   }
 }
 
@@ -384,13 +404,8 @@ int projectCommonColumnCount(int row) {
     return 5; // Load, save, new, export, manage
   } else if (row >= 1 && row <= 3) {
     return 24; // File, title, author
-  } else if (row == 4) {
-    return 1; // Linear pitch
-  } else if (row == 5) {
-    return 1; // Tempo
-  } else if (row == 6) {
-    return 1; // Sync in
   }
+  if (row == 4) return 2;
   return 1; // Default value
 }
 
@@ -409,10 +424,10 @@ void projectCommonDrawStatic(void) {
   gfxPrint(0, 6, "Title");
   gfxPrint(0, 7, "Author");
 
-  gfxPrint(0, 9, "Linear pitch");
-  gfxPrint(0, 10, "Tempo");
-  gfxPrint(0, 11, "Sync");
-  gfxPrint(0, 12, "Sync out");
+  gfxPrint(0, 9, "Tempo");
+  gfxPrint(0, 10, "Sync");
+  gfxPrint(0, 11, "Sync out");
+  gfxPrint(0, 13, "Tuning");
 }
 
 void projectCommonDrawCursor(int col, int row) {
@@ -431,18 +446,14 @@ void projectCommonDrawCursor(int col, int row) {
   } else if (row >= 1 && row <= 3) {
     // Text fields: file name, title, author
     gfxCursor(7 + col, 4 + row, 1);
-  } else if (row == 4) {
-    // Linear pitch
-    gfxCursor(13, 9, 3);
-  } else if (row >= 5 && row <= 7) {
-    static const int y[] = {10, 11, 12};
-    const int width = row == 5 ? 3 : 4;
-    gfxCursor(13, y[row - 5], width);
+  } else if (row >= 4 && row < SCR_PROJECT_ROWS) {
+    const int width = row == 4 ? (col == 1 ? 5 : 3) : row == 5 ? 4 : row == 6 ? 8 : 6;
+    gfxCursor(row >= 6 ? 0 : row == 4 && col == 1 ? 21 : 13, projectRowY(row), width);
   }
 }
 
 void projectCommonDrawField(int col, int row, CellState state) {
-  gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textValue : appSettings.colorScheme.textDefault);
+  gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.cursor : appSettings.colorScheme.textDefault);
 
   if (row == 0) {
     if (col == 0) {
@@ -466,25 +477,31 @@ void projectCommonDrawField(int col, int row, CellState state) {
   } else if (row == 3) {
     // Author
     fieldDrawText(7, 7, chipnomadState->project.author, PROJECT_TITLE_LENGTH, state);
-  } else if (row == 4) {
-    // Linear pitch
-    gfxPrint(13, 9, chipnomadState->project.linearPitch ? "ON " : "OFF");
-  } else if (row >= 5 && row <= 7) {
-    static const int y[] = {10, 11, 12};
-    const int line = y[row - 5];
-    gfxClearRect(13, line, 27, 1);
-    if (row == 5) {
+  } else if (row >= 4 && row < SCR_PROJECT_ROWS) {
+    const int line = projectRowY(row);
+    if (row == 4 && col == 1) {
+      gfxClearRect(21, line, 5, 1);
+      if (clockSourceMirror == 1) gfxSetFgColor(appSettings.colorScheme.textInfo);
+      gfxPrint(21, line, "[Tap]");
+      return;
+    }
+    if (row >= 6) {
+      gfxClearRect(0, line, 12, 1);
+      gfxPrint(0, line, row == 6 ? "Sync out" : "Tuning");
+    }
+    if (row == 4) {
+      gfxClearRect(13, line, 7, 1);
+      gfxClearRect(26, line, 8, 1);
+    } else gfxClearRect(13, line, 21, 1);
+    if (row == 4) {
       const int bpm = liveClockBpm();
       if (clockSourceMirror == 1) gfxSetFgColor(appSettings.colorScheme.textInfo);
       gfxPrintf(13, line, "%3d BPM", bpm);
       gfxSetFgColor(appSettings.colorScheme.textInfo);
-      if (clockSourceMirror == 1) gfxPrint(25, line, "received");
-    } else if (row == 6) {
+      if (clockSourceMirror == 1) gfxPrint(26, line, "received");
+    } else if (row == 5) {
       gfxPrint(13, line, clockSourceMirror == 1 ? "MIDI" : "Off");
-    } else if (row == 7) {
-      if (clockSourceMirror == 1) gfxSetFgColor(appSettings.colorScheme.textInfo);
-      gfxPrint(13, line, clockSourceMirror != 1 && appSettings.midiSendClock ? "MIDI" : "Off");
-      if (clockSourceMirror == 1) gfxPrint(25, line, "MIDI input");
+
     }
   }
 }
@@ -503,6 +520,7 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
       } else {
         doLoadProject();
       }
+      handled = 1;
     } else if (col == 1) {
       // Save project - check filename first
       if (strlen(appSettings.projectFilename) == 0) {
@@ -512,9 +530,10 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
         fileBrowserSetupFolderMode("SAVE PROJECT", appSettings.projectPath, appSettings.projectFilename, ".cct", onProjectSaved, onProjectCancelled);
         screenSetup(&screenFileBrowser, 0);
       }
+      handled = 1;
     } else if (col == 2) {
-      // New project
-      projectReturnScreen = &screenProject;
+      // New project — opens the mode chooser (Classic/Simplified) which
+      // builds the new project on confirm.
       if (projectModified) {
         confirmSetup("Lose unsaved changes?", doNewProject, cancelConfirm);
         screenSetup(&screenConfirm, 0);
@@ -525,11 +544,11 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
     } else if (col == 3) {
       // Export - go to export screen
       screenSetup(&screenExport, 0);
-      handled = 0;
+      handled = 1;
     } else if (col == 4) {
       // Manage - go to manage screen
       screenSetup(&screenManage, 0);
-      handled = 0;
+      handled = 1;
     }
   } else if (row == 1) {
     // File name
@@ -538,6 +557,7 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
       isCharEdit = 1;
       editingString = appSettings.projectFilename;
       editingStringLength = FILENAME_LENGTH;
+      handled = 1;
     } else if (res > 1) {
       handled = 1;
     }
@@ -548,6 +568,7 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
       isCharEdit = 1;
       editingString = chipnomadState->project.title;
       editingStringLength = PROJECT_TITLE_LENGTH;
+      handled = 1;
     } else if (res > 1) {
       handled = 1;
     }
@@ -558,18 +579,11 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
       isCharEdit = 1;
       editingString = chipnomadState->project.author;
       editingStringLength = PROJECT_TITLE_LENGTH;
+      handled = 1;
     } else if (res > 1) {
       handled = 1;
     }
-  } else if (row == 4) {
-    // Linear pitch (ON/OFF)
-    handled = edit8noLast(action, &chipnomadState->project.linearPitch, 1, 0, 1);
-    if (handled) {
-      projectModified = 1;
-      chipnomadQueuePlaybackStop(chipnomadState);
-      reinitializePitchTable(&chipnomadState->project);
-    }
-  } else if (row == 6) {
+  } else if (row == 5) {
     // Keep the saved source values compatible with previous versions.
     action = convertMultiAction(action);
     switch (action) {
@@ -596,7 +610,8 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
         break;
     }
     if (handled) {
-      appSettings.clockSource = clockSourceMirror ? ClockSource::midiClock : ClockSource::internal;
+      tapTempo.reset();
+      appSettings.clockSource = (ClockSource)clockSourceMirror;
       midiRouterSetClockMode(chipnomadState->midiRouter,
         appSettings.clockSource == ClockSource::midiClock ? MidiClockMode::slave : MidiClockMode::off);
       // Keep the effective tempo when changing sync source.
@@ -606,11 +621,23 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
       bpmValue = (uint16_t)bpm;
       fullRedraw();
     }
-  } else if (row == 5) {
+  } else if (row == 4) {
     if (clockSourceMirror == 1) {
       // Slaved to MIDI clock: the tempo is driven by the incoming clock,
       // so edits are swallowed (the field shows the live followed tempo).
       handled = 1;
+    } else if (col == 1) {
+      if (action == CellEditAction::tap || action == CellEditAction::doubleTap) {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        const int bpm = tapTempo.tap(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+        if (bpm) {
+          bpmValue = (uint16_t)bpm;
+          chipnomadState->project.tickRate = (float)bpm * 0.4f;
+          projectModified = 1;
+          projectCommonDrawField(0, 4, CellState::normal);
+        }
+        handled = 1;
+      }
     } else {
       // Tempo in whole BPM. Fine steps are 1 BPM, coarse 5 BPM; clear
       // restores the old default 50 Hz = 125 BPM.
@@ -647,21 +674,24 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
           break;
       }
       if (handled) {
+        tapTempo.reset();
         // Backwards compatible writeback: the project file keeps storing
         // Hz ("- Frame rate"), BPM * 0.4 in Hz.
         chipnomadState->project.tickRate = (float)bpmValue * 0.4f;
         projectModified = 1;
       }
     }
-  } else if (row == 7) {
-    if (clockSourceMirror == 1) return 0;
-    action = convertMultiAction(action);
-    if (action == CellEditAction::tap || action == CellEditAction::doubleTap) { appSettings.midiSendClock ^= 1; handled = 1; }
-    else handled = edit8noLast(action, &appSettings.midiSendClock, 1, 0, 1);
-    if (handled) midiRouterSetSyncOutput(chipnomadState->midiRouter, appSettings.midiSendClock, appSettings.midiSendTransport);
-
+  } else if (action == CellEditAction::tap || action == CellEditAction::doubleTap) {
+    if (row == 6) {
+      screenSetup(&screenSyncOut, 0);
+      handled = 1;
+    } else if (row == 7) {
+      screenSetup(&screenProjectTuning, 0);
+      handled = 1;
+    }
   }
-  if (handled && row >= 6) settingsSave();
+  if (handled && row >= 5 && settingsSave())
+    screenMessage(MESSAGE_TIME_ERROR, "Could not save sync settings");
 
   return handled;
 }
@@ -671,14 +701,6 @@ int projectCommonOnEdit(int col, int row, enum CellEditAction action) {
 //
 // Input handling
 //
-
-static int inputScreenNavigation(int keys, int tapCount) {
-  if (keys == keyOpt || keys == (keyDown | keyShift)) {
-    screenSetup(&screenSong, 0);
-    return 1;
-  }
-  return 0;
-}
 
 static int onInput(int isKeyDown, int keys, int tapCount) {
   if (isCharEdit) {
@@ -694,9 +716,19 @@ static int onInput(int isKeyDown, int keys, int tapCount) {
       fullRedraw();
     }
   } else {
-    if (inputScreenNavigation(keys, tapCount)) return 1;
+    if (keys == (keyDown | keyShift)) {
+      screenSetup(&screenSong, 0);
+      return 1;
+    }
 
     ScreenData* screen = projectScreen();
+    if (isKeyDown && keys == keyEdit && tapCount >= 3 &&
+        screen->cursorRow == 4 && screen->cursorCol == 1) {
+      projectCommonOnEdit(1, 4, CellEditAction::tap);
+      projectCommonDrawField(1, 4, CellState::focus);
+      screen->drawCursor(1, 4);
+      return 1;
+    }
     if (screenInput(screen, isKeyDown, keys, tapCount)) return 1;
   }
   return 0;

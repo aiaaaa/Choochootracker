@@ -542,7 +542,25 @@ static int loadInstrumentSintered(FILE* file, Instrument* instrument) {
     else if (strncmp(line, "- B: ", 5) == 0) sscanf(line, "- B: %hhu", &s->b);
     else if (strncmp(line, "- Motion: ", 10) == 0) sscanf(line, "- Motion: %hhu", &s->motion);
     else if (strncmp(line, "- C: ", 5) == 0) sscanf(line, "- C: %hhu", &s->c);
+    else if (strncmp(line, "- Gate: ", 8) == 0) sscanf(line, "- Gate: %hhu", &s->gate);
     else loadVoicePostSetting(line, s);
+    consumeLine(file);
+  }
+}
+
+static int loadInstrumentBass808(FILE* file, Instrument* instrument) {
+  InstrumentBass808* b = &instrument->chip.bass808;
+  b->envelopeMode = 2;
+  while (1) {
+    char* line = peekLine(file);
+    if (line == NULL || line[0] == '#') return 0;
+    if (strncmp(line, "- Waveform: ", 12) == 0) sscanf(line, "- Waveform: %hhu", &b->waveform);
+    else if (strncmp(line, "- Sub waveform: ", 16) == 0) sscanf(line, "- Sub waveform: %hhu", &b->subWaveform);
+    else if (strncmp(line, "- Sub level: ", 13) == 0) sscanf(line, "- Sub level: %hhu", &b->subLevel);
+    else if (strncmp(line, "- Drive: ", 9) == 0) sscanf(line, "- Drive: %hhu", &b->drive);
+    else if (strncmp(line, "- Glide: ", 9) == 0) sscanf(line, "- Glide: %hhu", &b->glide);
+    else if (strncmp(line, "- Envelope mode: ", 17) == 0) sscanf(line, "- Envelope mode: %hhu", &b->envelopeMode);
+    else loadVoicePostSetting(line, b);
     consumeLine(file);
   }
 }
@@ -569,6 +587,12 @@ static int loadModulation(FILE* file, Instrument* instrument) {
         &instrument->modulation[i].p5);
       if (instrument->modulation[i].type == ModulationType::StickVelocity) {
         instrument->modulation[i].type = ModulationType::StickLinear;
+      }
+      if (instrument->modulation[i].type == ModulationType::Audio &&
+          (!audioModulationModeValid(instrument->modulation[i].p5) ||
+           !audioModulationModeSupported(instrument->type, audioModulationMode(instrument->modulation[i])))) {
+        snprintf(projectFileError, sizeof(projectFileError), "Unsupported Audio modulation mode");
+        return 1;
       }
       if (projectFileVersion < 3 && instrument->type == InstrumentType::Sample &&
           instrument->modulation[i].destination >= 5) {
@@ -669,7 +693,7 @@ int instrumentLoadData(FILE* file, Instrument* instrument, Project* p) {
       int type; char extra;
       if (sscanf(line + 8, "%d %c", &type, &extra) != 1 || type < 0 || type >= (int)InstrumentType::totalCount) return 1;
       // Reject an unavailable personal-engine slot instead of misreading it as SoundFont.
-      if (type == 28 && getInstrumentDefinition((InstrumentType)type)->category == InstrumentCategory::none) return 1;
+      if (type == (int)InstrumentType::SQ80ESQ && getInstrumentDefinition((InstrumentType)type)->category == InstrumentCategory::none) return 1;
       instrument->type = (InstrumentType)type;
     } else if (strncmp(line, "- Table speed: ", 15) == 0) {
       sscanf(line, "- Table speed: %hhu", &instrument->tableSpeed);
@@ -691,6 +715,12 @@ int instrumentLoadData(FILE* file, Instrument* instrument, Project* p) {
   // Older CCT/CNI files have no Color line. instrumentClear() zeroes the union.
   if (InstrumentVoicePostSettings* post = instrumentVoicePostSettings(instrument))
     post->filterColor = 128;
+  // Older DigiSophie files omitted the amplitude envelope entirely.
+  if (instrument->type == InstrumentType::DigiSophie) {
+    auto& post = static_cast<InstrumentVoicePostSettings&>(instrument->chip.drumSynth);
+    post.sustain = 255;
+    post.envelopeShape = 0x80;
+  }
 
   // Check version to determine format
   if (projectFileVersion == 1) {
@@ -715,6 +745,13 @@ int instrumentLoadData(FILE* file, Instrument* instrument, Project* p) {
 
   if (strncmp(line, "- Chip data:", 12) == 0) {
     consumeLine(file);
+    // Pre-merge Fatty test builds used DigiSophie's already published type ID.
+    line = peekLine(file);
+    if (instrument->type == InstrumentType::DigiSophie && line &&
+        strncmp(line, "- Waveform: ", 12) == 0) {
+      instrument->type = InstrumentType::Bass808;
+      instrument->chip.bass808.filterColor = 128;
+    }
     // Load chip-specific data based on instrument type
     switch (instrument->type) {
       case InstrumentType::AY1:
@@ -748,6 +785,7 @@ int instrumentLoadData(FILE* file, Instrument* instrument, Project* p) {
       case InstrumentType::PlaitsAlt:
         if (loadInstrumentPlaits(file, instrument)) return 1;
         break;
+      case InstrumentType::DigiSophie:
       case InstrumentType::DrumSynth:
         if (loadInstrumentDrumSynth(file, instrument)) return 1;
         break;
@@ -772,6 +810,9 @@ int instrumentLoadData(FILE* file, Instrument* instrument, Project* p) {
 #else
         return 1;
 #endif
+      case InstrumentType::Bass808:
+        if (loadInstrumentBass808(file, instrument)) return 1;
+        break;
       case InstrumentType::SID:
         if(projectFileVersion<7||loadSIDData(file,instrument))return 1;break;
       case InstrumentType::SegaPSG:
@@ -808,10 +849,21 @@ int instrumentLoadData(FILE* file, Instrument* instrument, Project* p) {
   } else if (instrument->type == InstrumentType::Sample &&
              instrument->chip.sample.filterCutoffHz > FILTER_CUTOFF_MAX_HZ) {
     instrument->chip.sample.filterCutoffHz = FILTER_CUTOFF_MAX_HZ;
-  } else if (instrument->type == InstrumentType::DrumSynth) {
+  } else if (instrument->type == InstrumentType::DrumSynth || instrument->type == InstrumentType::DigiSophie) {
     InstrumentDrumSynth* d = &instrument->chip.drumSynth;
     if ((uint8_t)d->engine >= (uint8_t)DrumSynthEngine::totalCount) d->engine = DrumSynthEngine::kick;
+    if (instrument->type == InstrumentType::DigiSophie && (uint8_t)d->engine > 3) d->engine = DrumSynthEngine::kick;
     if (d->filterCutoffHz > FILTER_CUTOFF_MAX_HZ) d->filterCutoffHz = FILTER_CUTOFF_MAX_HZ;
+  } else if (instrument->type == InstrumentType::Bass808) {
+    InstrumentBass808* b = &instrument->chip.bass808;
+    if ((uint8_t)b->waveform >= (uint8_t)Bass808Waveform::totalCount) b->waveform = (uint8_t)Bass808Waveform::sine;
+    if (b->subWaveform > 4) b->subWaveform = 0;
+    // Legacy instruments saved before the EnvMode row load as VCA (same
+    // convention as plaits: 1 is a legacy alias for the ADSR mode).
+    if (b->envelopeMode == 1) b->envelopeMode = 2;
+    if (b->envelopeMode > 2) b->envelopeMode = 2;
+    if (b->subWaveform > 4) b->subWaveform = 0;
+    if (b->filterCutoffHz > FILTER_CUTOFF_MAX_HZ) b->filterCutoffHz = FILTER_CUTOFF_MAX_HZ;
   } else if (instrument->type == InstrumentType::MME) {
     InstrumentMME* m = &instrument->chip.mme;
     if ((uint8_t)m->model >= (uint8_t)MMEModel::totalCount) m->model = MMEModel::ring;
@@ -819,6 +871,7 @@ int instrumentLoadData(FILE* file, Instrument* instrument, Project* p) {
   } else if (instrument->type == InstrumentType::Sintered) {
     InstrumentSintered* s = &instrument->chip.sintered;
     if ((uint8_t)s->model >= (uint8_t)SinteredModel::totalCount) s->model = SinteredModel::knot;
+    s->gate = s->gate != 0;
     if (s->filterCutoffHz > FILTER_CUTOFF_MAX_HZ) s->filterCutoffHz = FILTER_CUTOFF_MAX_HZ;
   }
 
@@ -1039,6 +1092,10 @@ static int saveInstrumentDrumSynth(FILE* file, Instrument* instrument) {
   fprintf(file, "- Drum decay: %hhu\n", d->decay); fprintf(file, "- Tone: %hhu\n", d->tone);
   fprintf(file, "- Sweep: %hhu\n", d->sweep); fprintf(file, "- Noise: %hhu\n", d->noise);
   fprintf(file, "- FM: %hhu\n", d->fm); fprintf(file, "- Drive: %hhu\n", d->drive);
+  if (instrument->type == InstrumentType::DigiSophie) {
+    saveVoicePostSettings(file, d);
+    return 0;
+  }
   fprintf(file, "- Filter enabled: %hhu\n", d->filterEnabled);
   fprintf(file, "- Filter character: %hhu\n", d->filterCharacter);
   fprintf(file, "- Filter mode: %hhu\n", d->filterMode);
@@ -1083,7 +1140,19 @@ static int saveInstrumentSintered(FILE* file, Instrument* instrument) {
   fprintf(file, "- Sintered decay: %hhu\n", s->decay); fprintf(file, "- Mod: %hhu\n", s->mod);
   fprintf(file, "- A: %hhu\n", s->a); fprintf(file, "- B: %hhu\n", s->b);
   fprintf(file, "- Motion: %hhu\n", s->motion); fprintf(file, "- C: %hhu\n", s->c);
+  fprintf(file, "- Gate: %hhu\n", s->gate);
   saveVoicePostSettings(file, s); return 0;
+}
+
+static int saveInstrumentBass808(FILE* file, Instrument* instrument) {
+  InstrumentBass808* b = &instrument->chip.bass808;
+  fprintf(file, "- Waveform: %hhu\n", b->waveform);
+  fprintf(file, "- Sub waveform: %hhu\n", b->subWaveform);
+  fprintf(file, "- Sub level: %hhu\n", b->subLevel);
+  fprintf(file, "- Drive: %hhu\n", b->drive);
+  fprintf(file, "- Glide: %hhu\n", b->glide);
+  fprintf(file, "- Envelope mode: %hhu\n", b->envelopeMode);
+  saveVoicePostSettings(file, b); return 0;
 }
 
 // Save modulation data
@@ -1159,6 +1228,7 @@ int instrumentSaveData(FILE* file, int idx, Instrument* instrument) {
     case InstrumentType::PlaitsAlt:
       saveInstrumentPlaits(file, instrument);
       break;
+    case InstrumentType::DigiSophie:
     case InstrumentType::DrumSynth:
       saveInstrumentDrumSynth(file, instrument);
       break;
@@ -1182,6 +1252,9 @@ int instrumentSaveData(FILE* file, int idx, Instrument* instrument) {
 #if CHOOCHOO_EXPERIMENTAL_SQ80ESQ
     case InstrumentType::SQ80ESQ: saveSQ80Data(file,instrument);break;
 #endif
+    case InstrumentType::Bass808:
+      saveInstrumentBass808(file, instrument);
+      break;
     case InstrumentType::SID:
       saveSIDData(file,instrument);break;
     case InstrumentType::SegaPSG:

@@ -228,8 +228,6 @@ enum FX : FXId {
   // Absolute panorama controls. Appended to preserve project FX IDs.
   fxPAN, // Instrument pan
   fxTPN, // Track pan
-  // SQ80 performance controls; append without renumbering saved commands.
-  fxQCF, fxQRS, fxWHL, fxPED, fxSUS, fxAFT, fxNPR, fxGLI, fxVEL, fxEXT,
   // Append only: saved FX identifiers remain stable.
   fxFPT, fxFVL, fxFPN, fxFCF, fxFRS, fxFAT, fxFDC, fxFRL,
   fxFHD, fxFSU,
@@ -247,6 +245,29 @@ enum FX : FXId {
 
   // Layer lane tuning and level. Appended to preserve project FX IDs.
   fxL1C, fxL1V, fxL2C, fxL2V, fxL3C, fxL3V,
+
+  fxEUC, // Looping Euclidean retrigger over phrase rows
+  fxREP, fxRTO, // Per-column repeat and repeat limit
+
+  // Bass808 FX.  Appended to preserve project FX IDs.
+  // NOTE: filter cutoff/resonance use the B80 prefix because the
+  // shorter B-prefixed names are already taken by Braids (fxBCF,
+  // fxBRS).  Their 3-character display labels can still be "BCF"/
+  // "BRS" because each InstrumentType's FX list is its own group.
+  fxBWF, // Bass808 main waveform
+  fxBSW, // Bass808 sub waveform (0=off, 1..4 picker)
+  fxBSL, // Bass808 sub level
+  fxBDR, // Bass808 drive
+  fxGLD, // Bass808 glide time (per-row portamento)
+  fxB80CF, // Bass808 filter cutoff
+  fxB80RS, // Bass808 filter resonance
+
+  fxBEG, fxEND, // Per-column parameter transition and target
+  fxMRT, fxMKL,
+  fxNTH, // Nth phrase/table loop condition
+
+  // Personal SQ80 performance controls follow all upstream commands.
+  fxQCF, fxQRS, fxWHL, fxPED, fxSUS, fxAFT, fxNPR, fxGLI, fxVEL, fxEXT,
 
   // Total count - must be last
   fxTotalCount
@@ -395,6 +416,51 @@ struct Chain {
   ChainRow rows[16];
 };
 
+// ── Simplified view ("patterns") ────────────────────────────────────────────
+// A pattern is a sequence of 1..PROJECT_MAX_PATTERN_LENGTH bars; each bar
+// references a phrase plus a hidden transpose. There is deliberately no
+// per-bar table override: tables stay controlled by the instrument default
+// and phrase fxTBL, as in classic mode.
+//
+// `length` is the active bar count (1..PROJECT_MAX_PATTERN_LENGTH). Bars
+// beyond `length` are not played but stay in the struct for editing undo.
+//
+// `transpose` is preserved across mode switching (a hidden field, not
+// editable in the simplified UI per decision #1).
+
+struct PatternBar {
+  uint16_t phrase;          // 0..PROJECT_MAX_PHRASES-1, or EMPTY_VALUE_16
+  uint8_t  transpose;        // hidden; preserved from classic chain row
+};
+
+struct Pattern {
+  uint8_t     length;        // 1..PROJECT_MAX_PATTERN_LENGTH
+  PatternBar  bars[PROJECT_MAX_PATTERN_LENGTH];
+};
+
+enum class ViewMode : uint8_t {
+  classic    = 0,
+  simplified = 1,
+};
+
+// PlayheadMode controls how the playhead behaves in simplified view:
+//   loopActiveBar — playback loops on the bar the cursor is currently
+//                   viewing (mimics classic phrase-view playback on the
+//                   actively viewed bar). Header shows "Loop: BAR".
+//   followPattern — playback runs through the entire pattern from bar 0
+//                   to the pattern's last bar, then loops back to bar 0
+//                   (like a chain screen playing from its first phrase).
+//                   Header shows "Loop: PAT".
+//
+// Only applies when viewMode == simplified. In classic mode the field is
+// ignored (classic chains always advance row by row). Edited from the
+// pattern header's "Loop" control and the View window — both write the
+// same project field.
+enum class PlayheadMode : uint8_t {
+  loopActiveBar = 0,
+  followPattern = 1,
+};
+
 // Project
 
 struct PitchTable {
@@ -460,7 +526,10 @@ struct Project {
   uint8_t delayTicks;
   uint8_t delayFeedback;
   uint16_t delayFilterCutoffHz;
-  uint8_t delayAlgorithm; // 0 Ping-pong, 1 Tape Echo
+  uint8_t delayAlgorithm; // 0 Ping-pong, 1 Tape Echo, 2 Diffusing Echoverb
+  uint8_t echoDiffuse;
+  uint8_t echoAge;
+  uint16_t echoHighpassCutoffHz;
   uint8_t tapeDivision; // 0 1/16, 1 1/8T, 2 1/8, 3 1/8., 4 1/4, 5 1/4., 6 1/2
   uint8_t tapeHeads; // 0 H1, 1 H2, 2 H3, 3 H1+H2, 4 H1+H3, 5 H2+H3, 6 H1+H2+H3
   uint8_t tapeTone;
@@ -482,6 +551,25 @@ struct Project {
   Groove grooves[PROJECT_MAX_GROOVES];
   Instrument instruments[PROJECT_MAX_INSTRUMENTS];
   Table tables[PROJECT_MAX_TABLES];
+
+  // ── Simplified-view data ────────────────────────────────────────────────
+  // viewMode controls how song[row][track] is interpreted:
+  //   classic    → cell is a chain index (chains[])
+  //   simplified → cell is a pattern index (patterns[])
+  // The view mode is chosen when the project is created and is immutable
+  // afterwards (conversion between modes is deferred).
+  //
+  // chainToPatternMap[c] / patternToChainMap[p] record a bidirectional
+  // mapping (used by the deferred conversion machinery). EMPTY_VALUE_16 in
+  // either map means "no counterpart yet".
+  ViewMode viewMode;
+  Pattern patterns[PROJECT_MAX_PATTERNS];
+  uint16_t chainToPatternMap[PROJECT_MAX_CHAINS];
+  uint16_t patternToChainMap[PROJECT_MAX_PATTERNS];
+  // Per-project playhead behaviour in simplified view ("Loop: BAR/PAT" in
+  // the pattern header; same setting in the View window). Saved in the
+  // project file's header. See PlayheadMode above.
+  PlayheadMode playheadMode;
 
   // Additional data for different chips
   uint8_t ayWavetables[256][32]; // 256 wavetables with 32 4-bit values each (AY chip)
@@ -520,6 +608,8 @@ int8_t tableIsEmpty(Project* p, int table);
 int8_t grooveIsEmpty(Project* p, int groove);
 // Is wavetable empty?
 int8_t wavetableIsEmpty(Project* p, int wavetable);
+// Is pattern empty? (all bars within length have empty phrases)
+int8_t patternIsEmpty(Project* p, int pattern);
 // Note name in phrase
 const char* noteName(Project* p, uint8_t note);
 // Get number of tracks for a chip at index
@@ -534,5 +624,7 @@ void chainClear(Chain* chain);
 void instrumentClear(Instrument* instrument);
 // Clear a single table with proper initialization
 void tableClear(Table* table);
+// Clear a single pattern with proper initialization
+void patternClear(Pattern* pattern);
 
 #endif // __CHIPNOMAD_LIB__PROJECT_H__

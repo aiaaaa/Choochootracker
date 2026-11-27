@@ -66,7 +66,7 @@ static void drawCursor(int col, int row) {
 }
 
 static void drawField(int col, int row, CellState state) {
-  gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textValue : appSettings.colorScheme.textDefault);
+  gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.cursor : appSettings.colorScheme.textDefault);
 
   if (row == 0) {
     gfxClearRect(7, 2, PROJECT_PITCH_TABLE_TITLE_LENGTH, 1);
@@ -161,7 +161,7 @@ static void draw(void) {
 
 static int inputScreenNavigation(int keys, int tapCount) {
   if (keys == keyOpt) {
-    screenSetup(&screenProject, 0);
+    screenSetup(&screenProjectTuning, 0);
     return 1;
   }
   return 0;

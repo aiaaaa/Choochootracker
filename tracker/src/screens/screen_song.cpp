@@ -1,10 +1,14 @@
 #include "screens.h"
+#include "edit_history.h"
 #include "screen_settings.h"
 #include "common.h"
 #include "corelib_gfx.h"
 #include "utils.h"
 #include "chipnomad_lib.h"
 #include "project_utils.h"
+#include "pattern_utils.h"
+#include "screen_groovebox.h"
+#include "pattern_clone_utils.h"
 #include "audio_manager.h"
 #include "app.h"
 
@@ -13,6 +17,21 @@
 
 // Screen state variables
 static uint16_t lastChainValue = 0;
+#ifdef DESKTOP_BUILD
+static int keyJazzMaterializedChain = -1;
+static Chain keyJazzMaterializedSnapshot;
+#endif
+static bool sceneEditPending = false;
+static int sceneEditTaps = 1;
+
+// Defined below (before onInput): merge-up machinery.
+static void songMergeSelectedPatternsUp(void);
+
+
+// Defined below (before onInput): merge-up machinery.
+static void songMergeSelectedPatternsUp(void);
+static void songMergeSelectedChainsUp(void);
+
 
 // Track mute/solo state machine
 typedef enum {
@@ -71,6 +90,15 @@ static ScreenData screen = {
   .getLoopRange = getLoopRange,
 };
 
+void screenSongRememberSelected(void) {
+  const Project& project = chipnomadState->project;
+  if (project.viewMode != ViewMode::simplified || screen.selectMode != 0) return;
+  uint16_t selected = project.song[screen.cursorRow][screen.cursorCol];
+  if (selected < PROJECT_MAX_PATTERNS) {
+    lastChainValue = selected;
+  }
+}
+
 static void selectedTrackBounds(int* first, int* last) {
   *first = screen.cursorCol;
   *last = screen.cursorCol;
@@ -116,7 +144,9 @@ static int livePlay(int tapCount) {
   for (int track = first; track <= last; ++track) {
     int chain = chipnomadState->project.song[row][track];
     if (status->tracks[track].mode == PlaybackMode::stopped) {
-      if (chain != EMPTY_VALUE_16) chipnomadQueuePlaybackStartLiveChain(chipnomadState, track, row);
+      int urgent = tapCount >= 2 && status->tracks[track].queue.liveAction != LiveQueueAction::none;
+      chipnomadQueuePlaybackQueueLiveChain(chipnomadState, track,
+        chain == EMPTY_VALUE_16 ? -1 : row, urgent);
     } else {
       // A Play press that starts a live chain must not turn the next, separate
       // chain selection into an urgent double-tap. A second press only upgrades
@@ -131,6 +161,10 @@ static int livePlay(int tapCount) {
 
 static void init(void) {
   lastChainValue = 0;
+#ifdef DESKTOP_BUILD
+  keyJazzMaterializedChain = -1;
+#endif
+  sceneEditPending = false;
   screen.cursorRow = 0;
   screen.cursorCol = 0;
   screen.topRow = 0;
@@ -147,6 +181,7 @@ static void init(void) {
 }
 
 static void setup(int input) {
+  sceneEditPending = false;
   screen.selectMode = 0;
   liveTogglePending = 0;
   liveToggledEarly = 0;
@@ -158,7 +193,9 @@ static void applyPendingLiveToggle(void) {
   liveToggledEarly = appTapSequenceOpen(keyOpt);
   liveMode ^= 1;
   drawStatic();
-  screenMessage(MESSAGE_TIME, liveMode ? "Live: PLAY queue, double urgent" : "Song mode");
+  screenMessage(MESSAGE_TIME, grooveboxEditorActive &&
+    chipnomadState->project.viewMode == ViewMode::classic && !liveMode ? "Scenes: START plays/stops" :
+    liveMode ? "Live: PLAY queue, double urgent" : "Song mode");
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -171,20 +208,26 @@ static int getColumnCount(int row) {
 }
 
 static void drawStatic(void) {
+  gfxSetBgColor(appSettings.colorScheme.background);
+  gfxClearRect(0, 0, 11, 1);
   gfxSetFgColor(appSettings.colorScheme.textTitles);
-  gfxPrint(0, 0, liveMode ? "LIVE" : "SONG");
+  gfxPrint(0, 0, grooveboxEditorActive &&
+    chipnomadState->project.viewMode == ViewMode::classic ?
+    liveMode ? "SCENES LIVE" : "SCENES" : liveMode ? "LIVE" : "SONG");
 }
 
 static void drawField(int col, int row, CellState state) {
   if (row < screen.topRow || row >= (screen.topRow + screenVisibleRows())) return; // Don't draw outside of the viewing area
 
   int chain = chipnomadState->project.song[row][col];
-  int isHighlighted = chipnomadState->project.songHighlight[row][col];
+
+
+ int isHighlighted = chipnomadState->project.songHighlight[row][col];
 
   if (isHighlighted) {
     gfxSetFgColor(appSettings.colorScheme.textTitles);
   } else {
-    setCellColor(state, chain == EMPTY_VALUE_16, chain != EMPTY_VALUE_16 && chainHasNotes(&chipnomadState->project, chain));
+    setCellColor(state, chain == EMPTY_VALUE_16, chain != EMPTY_VALUE_16 && viewModeHasNotes(&chipnomadState->project, chain));
   }
   gfxPrint(3 + col * 3, 3 + row - screen.topRow, chain == EMPTY_VALUE_16 ? "--" : byteToHex(chain));
 }
@@ -192,7 +235,7 @@ static void drawField(int col, int row, CellState state) {
 static void drawRowHeader(int row, CellState state) {
   const ColorScheme cs = appSettings.colorScheme;
 
-  gfxSetFgColor((state == CellState::focus) ? cs.textDefault : cs.textInfo);
+  gfxSetFgColor((state == CellState::focus) ? cs.cursor : cs.textInfo);
   gfxPrint(0, 3 + row - screen.topRow, byteToHex(row));
 }
 
@@ -200,7 +243,7 @@ static void drawColHeader(int col, CellState state) {
   static char digit[2] = "0";
   const ColorScheme cs = appSettings.colorScheme;
 
-  gfxSetFgColor((state == CellState::focus) ? cs.textDefault : cs.textInfo);
+  gfxSetFgColor((state == CellState::focus) ? cs.cursor : cs.textInfo);
   digit[0] = col + 49;
   gfxPrint(3 + col * 3, 2, digit);
 }
@@ -231,6 +274,7 @@ static void draw(void) {
   ++songFrame;
   if (liveTogglePending && ((int32_t)(songFrame - liveToggleFrame) >= 0 || !appTapSequenceOpen(keyOpt)))
     applyPendingLiveToggle();
+
 
   for (int c = 0; c < chipnomadState->project.tracksCount; c++) {
     gfxClearRect(2 + c * 3, 3, 1, screenVisibleRows());
@@ -277,12 +321,20 @@ static int inputScreenNavigation(int keys, int tapCount) {
     return 1;
   }
 
-  // Go to Chain screen
+  // Go to Chain screen (classic) or Phrase/pattern screen (simplified —
+  // there is no Chain screen in the simplified view).
   if (keys == (keyRight | keyShift)) {
+    if (grooveboxEditorActive && chipnomadState->project.viewMode == ViewMode::classic) {
+      screenSetup(&screenGroovebox, screen.cursorRow);
+      return 1;
+    }
     int chain = chipnomadState->project.song[screen.cursorRow][screen.cursorCol];
 
     if (chain == EMPTY_VALUE_16) {
-      screenMessage(0, "Enter a chain");
+      screenMessage(0, chipnomadState->project.viewMode == ViewMode::simplified
+        ? "Enter a pattern" : "Enter a chain");
+    } else if (chipnomadState->project.viewMode == ViewMode::simplified || canonicalSimplifiedActive) {
+      screenSetup(&screenPhrase, -1);
     } else {
       screenSetup(&screenChain, -1);
     }
@@ -304,16 +356,62 @@ static int inputScreenNavigation(int keys, int tapCount) {
   return 0;
 }
 
+static bool canonicalChainPristine(int chain, int row, int col) {
+  Project* p = &chipnomadState->project;
+  if (!canonicalSimplifiedActive || p->viewMode != ViewMode::classic) return false;
+  if (chain < 0 || chain >= PROJECT_MAX_CHAINS) return false;
+  if (!chainSlotIsPristine(p, chain)) return false;
+  if (p->chainToPatternMap[chain] != EMPTY_VALUE_16) return false;
+  for (auto mapped : p->patternToChainMap)
+    if (mapped == chain) return false;
+  return !isChainUsedElsewhere(p, chain, col, row);
+}
+
+static bool assignSongValue(int value, int row, int col) {
+  Project& p = chipnomadState->project;
+  uint16_t before = p.song[row][col];
+  p.song[row][col] = value;
+  if (canonicalChainPristine(value, row, col) &&
+      !grooveboxAction(GrooveboxAction::resetLength, row, col)) {
+    p.song[row][col] = before;
+    return false;
+  }
+  patternMaterializeIfPristine(&p, value, row, col);
+  lastChainValue = value;
+  return true;
+}
+
+static int nextSongValue(int current) {
+  Project& p = chipnomadState->project;
+  for (int value = current + 1; value < PROJECT_MAX_CHAINS; ++value) {
+    if (viewModeIsUsedElsewhere(&p, value, -1, -1)) continue;
+    if (p.viewMode == ViewMode::simplified) {
+      bool retained = p.patternToChainMap[value] != EMPTY_VALUE_16;
+      for (const auto& bar : p.patterns[value].bars)
+        retained |= bar.phrase != EMPTY_VALUE_16 || bar.transpose != 0;
+      for (auto mapped : p.chainToPatternMap) retained |= mapped == value;
+      if (!retained) return value;
+    } else {
+      if (!chainSlotIsPristine(&p, value) || p.chainToPatternMap[value] != EMPTY_VALUE_16) continue;
+      bool retained = false;
+      for (auto mapped : p.patternToChainMap) retained |= mapped == value;
+      if (!retained) return value;
+    }
+  }
+  return EMPTY_VALUE_16;
+}
+
 static int editCell(int col, int row, CellEditAction action) {
+  Project& project = chipnomadState->project;
   if (action == CellEditAction::doubleTap) {
-    int current = chipnomadState->project.song[row][col];
+    int current = project.song[row][col];
     if (current != EMPTY_VALUE_16) {
-      int nextEmpty = findEmptyChain(&chipnomadState->project, current + 1);
+      int nextEmpty = nextSongValue(current);
       if (nextEmpty != EMPTY_VALUE_16) {
-        chipnomadState->project.song[row][col] = nextEmpty;
-        lastChainValue = nextEmpty;
+        return assignSongValue(nextEmpty, row, col);
       } else {
-        screenMessage(MESSAGE_TIME, "No free chains");
+        screenMessage(MESSAGE_TIME_ERROR, "No free chain or pattern");
+        return 0;
       }
     }
     return 1;
@@ -331,28 +429,40 @@ static int editCell(int col, int row, CellEditAction action) {
   } else if (action == CellEditAction::shallowClone) {
     int current = chipnomadState->project.song[row][col];
     if (current != EMPTY_VALUE_16) {
-      int cloned = cloneChainToNext(current);
+      int cloned = viewModeCloneToNext(&chipnomadState->project, current, col);
       if (cloned != EMPTY_VALUE_16) {
         chipnomadState->project.song[row][col] = cloned;
         lastChainValue = cloned;
         return 1;
       }
+      screenMessage(MESSAGE_TIME_ERROR, "No free chain or pattern");
     }
     return 0;
   } else if (action == CellEditAction::deepClone) {
+    if (canonicalSimplifiedActive && chipnomadState->project.viewMode == ViewMode::classic)
+      return grooveboxAction(GrooveboxAction::makeIndependent, row, col);
     int current = chipnomadState->project.song[row][col];
     if (current != EMPTY_VALUE_16) {
-      // Deep clone the phrases in the existing chain (don't create a new chain)
-      if (deepCloneChain(current)) {
+      // Deep clone the phrases in the existing cell (don't create a new one)
+      if (viewModeDeepClone(&chipnomadState->project, current, col)) {
         return 1;
       }
+      screenMessage(MESSAGE_TIME_ERROR, "Cannot clone phrases");
     }
     return 0;
   }
-  return edit16withLimit(action, &chipnomadState->project.song[row][col], &lastChainValue, 16, PROJECT_MAX_CHAINS - 1);
+  uint16_t value = project.song[row][col], last = lastChainValue;
+  if (!edit16withLimit(action, &value, &last, 16, PROJECT_MAX_CHAINS - 1)) return 0;
+  if (value == EMPTY_VALUE_16) return 1;
+  if (!assignSongValue(value, row, col)) return 0;
+  lastChainValue = last;
+  return 1;
 }
 
 static int onEdit(int col, int row, CellEditAction action) {
+  EditHistoryScope history("Song edit");
+  if (action != CellEditAction::copy && action != CellEditAction::switchSelection &&
+      !editHistoryCapture(EditObject::song)) return 1;
   int handled = 0;
   int startCol, startRow, endCol, endRow;
   getSelectionBounds(&screen, &startCol, &startRow, &endCol, &endRow);
@@ -428,8 +538,207 @@ static int onEdit(int col, int row, CellEditAction action) {
   return 0;
 }
 
+// ── Merge-up (simplified view, selection active, OPT+UP) ───────────────────
+// All selected patterns merge upward: lower rows' bars append to the
+// topmost selected pattern (per column, top-to-bottom), sources are
+// cleared. Refused (animated helper text) when the merged pattern would
+// exceed 16 bars.
+#define MERGE_REFUSAL_TEXT "Pattern too long to merge"
+
+static void songMergeSelectedPatternsUp(void) {
+  if (!editHistoryCapture(EditObject::song)) return;
+  Project* p = &chipnomadState->project;
+  if (p->viewMode != ViewMode::simplified) return;
+  if (screen.selectMode != 1) return;
+  int merged = 0, refused = 0;
+
+  int startCol, startRow, endCol, endRow;
+  getSelectionBounds(&screen, &startCol, &startRow, &endCol, &endRow);
+
+  // Per-column merge into that column's topmost selected pattern.
+  for (int col = startCol; col <= endCol; col++) {
+    // Collect the column's selected rows (ascending) with non-empty cells.
+    int rows[PROJECT_MAX_LENGTH];
+    int count = 0;
+    for (int r = startRow; r <= endRow; r++) {
+      uint16_t cell = p->song[r][col];
+      if (cell == EMPTY_VALUE_16 || cell >= PROJECT_MAX_PATTERNS) continue;
+      rows[count++] = r;
+    }
+    if (count < 1) continue;
+
+    // Length check BEFORE mutating: sum of all selected patterns ≤ 16.
+    int total = 0;
+    for (int i = 0; i < count; i++) {
+      Pattern* pat = &p->patterns[p->song[rows[i]][col]];
+      int len = pat->length;
+      if (len < 1) len = 1;
+      total += len;
+    }
+    if (total > PROJECT_MAX_PATTERN_LENGTH) {
+      refused = 1;
+      continue;  // refuse this column
+    }
+
+    // Merge ascending into the first selected pattern; clear the sources.
+    int target = p->song[rows[0]][col];
+    for (int i = 1; i < count; i++) {
+      int src = p->song[rows[i]][col];
+      if (!editHistoryCapture(EditObject::pattern, src)) return;
+      if (patternAppendPattern(p, target, src) < 0) {
+        // Cannot happen after the length check; guard anyway.
+        refused = 1;
+        continue;
+      }
+      patternClear(&p->patterns[src]);
+      // The merged source's row is emptied — the pattern is gone from the
+      // song grid.
+      p->song[rows[i]][col] = EMPTY_VALUE_16;
+    }
+    // If the topmost selected row was empty, point it at the merged
+    // pattern so the result is visible at the top of the selection.
+    for (int r = startRow; r <= endRow; r++) {
+      if (p->song[r][col] == target) break;
+      if (p->song[r][col] == EMPTY_VALUE_16) {
+        p->song[r][col] = (uint16_t)target;
+        break;
+      }
+    }
+    merged = 1;
+  }
+
+  projectModified = 1;
+  chipnomadQueueProjectRefresh(chipnomadState);
+  screenFullRedraw(&screen);
+  if (merged) screenMessage(MESSAGE_TIME, "Patterns merged");
+  else if (refused) screenMessage(MESSAGE_TIME, MERGE_REFUSAL_TEXT);
+}
+
+static void songMergeCanonicalUp() {
+  int firstCol, firstRow, lastCol, lastRow;
+  getSelectionBounds(&screen, &firstCol, &firstRow, &lastCol, &lastRow);
+  if (grooveboxMergePatternsUp(firstRow, lastRow, firstCol, lastCol))
+    screenFullRedraw(&screen);
+}
+
+// ── Merge-up (classic view, selection active, OPT+UP) ──────────────────────
+// The chains of all selected rows merge into the topmost selected chain
+// (per column): each lower chain's phrase rows (phrase + transpose) append
+// to the target's first empty row onward, up to 16 rows total; source
+// chains are cleared and their song cells emptied. Refused when the merged
+// chain would exceed 16 phrase rows.
+#define CHAIN_MERGE_REFUSAL_TEXT "Chain too long to merge"
+
+static void songMergeSelectedChainsUp(void) {
+  if (!editHistoryCapture(EditObject::song)) return;
+  Project* p = &chipnomadState->project;
+  if (p->viewMode != ViewMode::classic) return;
+  if (screen.selectMode != 1) return;
+  int merged = 0, refused = 0;
+
+  int startCol, startRow, endCol, endRow;
+  getSelectionBounds(&screen, &startCol, &startRow, &endCol, &endRow);
+
+  for (int col = startCol; col <= endCol; col++) {
+    // Collect the column's selected rows (ascending) with non-empty chain
+    // cells.
+    int rows[PROJECT_MAX_LENGTH];
+    int count = 0;
+    for (int r = startRow; r <= endRow; r++) {
+      uint16_t cell = p->song[r][col];
+      if (cell == EMPTY_VALUE_16 || cell >= PROJECT_MAX_CHAINS) continue;
+      rows[count++] = r;
+    }
+    if (count < 1) continue;
+
+    // Length check BEFORE mutating: total phrase rows across all selected
+    // chains must fit in one chain (16 rows).
+    int target = p->song[rows[0]][col];
+    if (!editHistoryCapture(EditObject::chain, target)) return;
+    int targetUsed = 0;
+    for (int d = 0; d < 16; d++)
+      if (p->chains[target].rows[d].phrase != EMPTY_VALUE_16) targetUsed++;
+    int total = targetUsed;
+    for (int i = 1; i < count; i++) {
+      Chain* src = &p->chains[p->song[rows[i]][col]];
+      for (int d = 0; d < 16; d++)
+        if (src->rows[d].phrase != EMPTY_VALUE_16) total++;
+    }
+    if (total > 16) {
+      refused = 1;
+      continue;  // refuse this column
+    }
+
+    // Append ascending into the target's first empty row onward; clear the
+    // source chains and empty their song cells.
+    int write = 0;
+    while (write < 16 && p->chains[target].rows[write].phrase != EMPTY_VALUE_16) write++;
+    for (int i = 1; i < count; i++) {
+      int srcIdx = p->song[rows[i]][col];
+      if (!editHistoryCapture(EditObject::chain, srcIdx)) return;
+      Chain* src = &p->chains[srcIdx];
+      for (int d = 0; d < 16 && write < 16; d++) {
+        if (src->rows[d].phrase == EMPTY_VALUE_16) continue;
+        p->chains[target].rows[write] = src->rows[d];
+        write++;
+      }
+      chainClear(src);
+      p->song[rows[i]][col] = EMPTY_VALUE_16;
+    }
+    // If the topmost selected row was empty, point it at the merged chain
+    // so the result is visible at the top of the selection.
+    for (int r = startRow; r <= endRow; r++) {
+      if (p->song[r][col] == (uint16_t)target) break;
+      if (p->song[r][col] == EMPTY_VALUE_16) {
+        p->song[r][col] = (uint16_t)target;
+        break;
+      }
+    }
+    merged = 1;
+  }
+
+  projectModified = 1;
+  chipnomadQueueProjectRefresh(chipnomadState);
+  screenFullRedraw(&screen);
+  if (merged) screenMessage(MESSAGE_TIME, "Chains merged");
+  else if (refused) screenMessage(MESSAGE_TIME, CHAIN_MERGE_REFUSAL_TEXT);
+}
+
 static int onInput(int isKeyDown, int keys, int tapCount) {
+  EditHistoryScope history("Song edit");
   int handled = 0;
+  if (grooveboxEditorActive && chipnomadState->project.viewMode == ViewMode::classic &&
+      screen.selectMode == 0) {
+    // Wait for release so EDIT+PLAY cannot create a pattern before queuing.
+    if (isKeyDown && keys == keyEdit) {
+      sceneEditPending = true;
+      sceneEditTaps = tapCount;
+      return 1;
+    }
+    if (!isKeyDown && keys == 0 && sceneEditPending) {
+      sceneEditPending = false;
+      screenInput(&screen, 1, keyEdit, sceneEditTaps);
+      return screenInput(&screen, 0, 0, sceneEditTaps);
+    }
+  }
+  if (isKeyDown || keys == 0) sceneEditPending = false;
+  if (canonicalSimplifiedActive && chipnomadState->project.viewMode == ViewMode::classic &&
+      isKeyDown && keys == (keyOpt | keyUp) && screen.selectMode == 1) {
+    songMergeCanonicalUp();
+    return 1;
+  }
+
+  // Merge-up: OPT+UP with an active selection. Simplified view merges
+  // patterns; classic view merges chains (identical gesture, matching
+  // helper description per view). OPT+UP has no other binding on the Song
+  // screen (mute/solo machine does not consume it), so this is a free chord.
+  if (isKeyDown && keys == (keyOpt | keyUp) && screen.selectMode == 1) {
+    if (chipnomadState->project.viewMode == ViewMode::simplified)
+      songMergeSelectedPatternsUp();
+    else
+      songMergeSelectedChainsUp();
+    return 1;
+  }
 
   if (isKeyDown) {
     int thirdOptTap = keys == keyOpt && tapCount == 3;
@@ -454,6 +763,15 @@ static int onInput(int isKeyDown, int keys, int tapCount) {
     liveTogglePending = 1;
     return 1;
   }
+  if (isKeyDown && !liveMode && keys == keyPlay && grooveboxEditorActive &&
+      chipnomadState->project.viewMode == ViewMode::classic) return 0;
+  if (isKeyDown && keys == (keyEdit | keyPlay) && grooveboxEditorActive &&
+      chipnomadState->project.viewMode == ViewMode::classic) {
+    chipnomadQueueClearLoopRange(chipnomadState);
+    if (!chipnomadQueuePlaybackQueueLiveScene(chipnomadState, screen.cursorRow, tapCount >= 2))
+      screenMessage(MESSAGE_TIME_ERROR, "Scene launch failed: invalid/full queue");
+    return 1;
+  }
   if (isKeyDown && liveMode && keys == keyPlay) return livePlay(tapCount);
 
   // Mute/solo accepts a selected group of Song columns.
@@ -462,6 +780,7 @@ static int onInput(int isKeyDown, int keys, int tapCount) {
       case MUTE_SOLO_EMPTY:
         if (isKeyDown && keys == keyOpt) {
           if (tapCount == 3) {
+            if (!editHistoryCapture(EditObject::song)) return 1;
             // Toggle highlight on triple-tap Opt
             uint8_t* highlight = &chipnomadState->project.songHighlight[screen.cursorRow][screen.cursorCol];
             *highlight ^= 1;
@@ -572,6 +891,8 @@ static int onInput(int isKeyDown, int keys, int tapCount) {
   // Only call common input handling if we didn't handle Song-specific input
   if (!handled) {
     if (isKeyDown && screen.selectMode == 0 && inputScreenNavigation(keys, tapCount)) return 1;
+    if (isKeyDown && (keys == keyUp || keys == keyDown || keys == keyLeft || keys == keyRight))
+      screenSongRememberSelected();
     return screenInput(&screen, isKeyDown, keys, tapCount);
   }
 
@@ -625,6 +946,12 @@ static void keyJazzGetActiveRange(int* startCol, int* startRow, int* endCol, int
 }
 
 int songKeyJazzHandleRawKey(InputCode input, int isDown) {
+  EditHistoryScope history("Song entry");
+  if (isDown && inputHexDigitValue(input) < 0) keyJazzMaterializedChain = -1;
+  if (isDown && keyJazzEnabled && input.deviceType == InputDeviceType::keyboard &&
+      (inputHexDigitValue(input) >= 0 || inputIsCutKey(input) ||
+       inputIsPasteKey(input) || inputIsDeleteKey(input) || inputIsBackspaceKey(input)) &&
+      !editHistoryCapture(EditObject::song)) return 1;
   if (input.deviceType != InputDeviceType::keyboard) return 0;
 
   if (inputIsKeyJazzToggle(input)) {
@@ -740,16 +1067,38 @@ int songKeyJazzHandleRawKey(InputCode input, int isDown) {
   if (isDown) {
     int row = screen.cursorRow;
     int col = screen.cursorCol;
-    uint16_t current = chipnomadState->project.song[row][col];
+    Project& p = chipnomadState->project;
+    uint16_t current = p.song[row][col];
     // A cursor move since the last digit starts a fresh value; consecutive
     // digits on the same cell shift into the existing one (typing "3F").
     uint16_t base = (row == keyJazzEditRow && col == keyJazzEditCol && current != EMPTY_VALUE_16) ? current : 0;
     int value = base * 16 + digit;
     if (value > PROJECT_MAX_CHAINS - 1) value = PROJECT_MAX_CHAINS - 1;
-    chipnomadState->project.song[row][col] = (uint16_t)value;
-    lastChainValue = (uint16_t)value;
+    bool draft = row == keyJazzEditRow && col == keyJazzEditCol &&
+      current == keyJazzMaterializedChain && canonicalSimplifiedActive &&
+      p.viewMode == ViewMode::classic &&
+      !isChainUsedElsewhere(&p, current, col, row) &&
+      memcmp(&p.chains[current], &keyJazzMaterializedSnapshot, sizeof(Chain)) == 0;
+    if (draft)
+      for (const auto& bar : p.chains[current].rows)
+        if (bar.phrase < PROJECT_MAX_PHRASES && !phraseIsEmpty(&p, bar.phrase)) draft = false;
+    bool pristine = canonicalChainPristine(value, row, col);
+    if (draft && current != value) {
+      if (!editHistoryCapture(EditObject::chain, current)) return 1;
+      // Move the first digit's untouched bars instead of leaving an orphan chain.
+      if (pristine) {
+        if (!editHistoryCapture(EditObject::chain, value)) return 1;
+        p.chains[value] = p.chains[current];
+      }
+    }
+    if (!assignSongValue(value, row, col)) return 1;
+    if (draft && current != value) chainClear(&p.chains[current]);
+    keyJazzMaterializedChain = pristine || (draft && current == value) ? value : -1;
+    if (keyJazzMaterializedChain >= 0) keyJazzMaterializedSnapshot = p.chains[value];
     keyJazzEditRow = row;
     keyJazzEditCol = col;
+    projectModified = 1;
+    chipnomadQueueProjectRefresh(chipnomadState);
     drawField(col, row, CellState::normal);
   }
   return 1;
@@ -772,4 +1121,8 @@ const AppScreen screenSong = {
 
 LoopRange songScreenGetLoopRange(void) {
   return getLoopRange();
+}
+
+int screenSongGetTopRow(void) {
+  return screen.topRow;
 }

@@ -142,7 +142,7 @@ The personal web **Import project** button accepts `.cct`, `.lsdsng` and `.sav`.
 For an LSDj save, choose a song in the tracker popup; cancel keeps your current
 project. Upstream LSDj export is available on desktop and Android, not on web or
 PortMaster. The Modulation insert group keeps Chorus, Phaser and Flanger;
-personal Beads remains available in its own group.
+Beads follows the maintained upstream implementation and controls.
 
 ### October 14 combined personal daily
 
@@ -165,8 +165,8 @@ and is excluded from the planned SID layout contribution.
 
 Use SAMPLE → SOUNDFONT → Preset; Rescan refreshes the collection list. Sound banks remain
 external user data under instruments/USER/soundfont; web adds Import sound banks and Import bank
-folder. Existing SQ80 and Monk instrument identities remain 28 and 29; SoundFont
-uses 30 in this personal evaluation. Keep the original bank beside saved projects.
+folder. SQ80 follows upstream at ID 34; Monk retains upstream ID 29. SoundFont
+uses upstream ID 28. Keep the original bank beside saved projects.
 See docs/soundbanks/validation.md for format and memory limits.
 
 Browser **Import USER ZIP** accepts a ZIP rooted at `instruments/USER/` or
@@ -200,3 +200,9 @@ This personal daily includes the expanded SoundFont Edit page and its eight
 Lane FX. Use Rescan after changing USER/soundfont, select presets through their
 folders, or hold EDIT with Left/Right on Preset to cycle. The full controls and
 FX value ranges are documented in the SOUNDFONT section above.
+
+### November 27 Beads update
+
+Beads pitch mapping and controls now match upstream 1.0.26. The former
+personal coarse-semitone edit override is removed. Existing saved parameter
+bytes and the current Beads module identity are preserved.

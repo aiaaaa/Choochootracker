@@ -1,5 +1,25 @@
 # My R36H build
 
+## November 27 upstream update
+
+The shared Web and R36H source incorporates upstream main through `c228c976`
+(1.0.26). It adopts the maintained editing modes, bounded undo/redo, new
+engines and spatial inserts, MIDI recording and Launchpad support, browser
+exports, WAV audition, input handling and audio fixes.
+
+Beads now uses upstream's complete implementation, pitch mapping and controls;
+the former personal pitch override is removed. SQ80/ESQ and Lucky remain
+personal features. SQ80 follows upstream's selective voice processing and
+Layer allocation. Upstream instrument and effect identities are authoritative. SQ80 follows
+all upstream instruments at type 34; affected personal songs and presets
+are migrated as files, with verified originals retained for rollback.
+
+Ableton Link and Link Audio, their dependencies and controls, and MP3/Opus
+sample codecs remain excluded. Vita stays paused. The private library,
+settings, songs and existing device launcher are preserved. Both targets are
+built from the shared source; exact validation and deployment results are
+recorded separately in the integration receipts.
+
 ## November 1 upstream update
 
 The shared personal source incorporates upstream main through `77907e06`

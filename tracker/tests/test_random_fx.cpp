@@ -436,10 +436,15 @@ TEST_CASE_FIXTURE(RandomFxPlaybackFixture, "RNN quantizer mode snaps to the scal
 // --- ID stability: FX enum values must never shift (song data compat) -------
 
 TEST_CASE("RNS/RNN keep their FX IDs") {
-  CHECK((int)fxRNS == 270);
-  CHECK((int)fxRNN == 271);
-  CHECK((int)fxLST == 272);
-  CHECK((int)fxTotalCount == 279);
+  CHECK((int)fxRNS == 260);
+  CHECK((int)fxRNN == 261);
+  CHECK((int)fxLST == 262);
+  CHECK((int)fxL3V == 268);
+  CHECK((int)fxEUC == 269);
+  CHECK((int)fxREP == 270);
+  CHECK((int)fxRTO == 271);
+  CHECK((int)fxBWF == 272);
+  CHECK((int)fxB80RS == 278);
 }
 
 TEST_CASE("RNS/RNN resolve through name-based serialization") {

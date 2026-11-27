@@ -1,7 +1,7 @@
 {
   "upstream": "paiheulevrai/Choochootracker",
   "upstream_branch": "main",
-  "upstream_commit": "77907e06fa339ac53804597591e83cdea09d7de9",
+  "upstream_commit": "c228c976fe40919781b8002afa4175a04c64e96c",
   "personal_branch": "personal/r36h",
   "update_policy": "Personal combines upstream main, my additions not yet incorporated upstream, and my experiments. Keep unmerged additions, including pending or declined submissions. Once incorporated upstream, replace my earlier implementation with the maintainer's merged version, including his fixes and changes; remove duplicate code and controls. Test, preserve user data, record commit, and retain rollback before installation.",
   "excluded_features": {
@@ -648,10 +648,10 @@
     "private_assets_bundled": false
   },
   "beads_pitch_intervals": {
-    "status": "Selected for personal web and device daily; exact deployment recorded in receipts",
+    "status": "Superseded by upstream Beads implementation in the November 27 integration; personal pitch mapping and editing override removed",
     "branch": "personal/sq80-rev3-beads-pitch",
     "mapping": "Exact semitone anchors from -24 to +24; nearly linear fine steps",
-    "coarse_edit": "One semitone per step",
+    "coarse_edit": "Upstream standard controls",
     "compatibility": "Saved bytes unchanged; tuning change below 0.1 semitone",
     "pr": "Held pending owner evaluation"
   },
@@ -1002,5 +1002,43 @@
     ],
     "device_installation": "Preserve launcher, settings, projects and USER library; focused app rollback",
     "validation": "Exact source and results recorded in task receipts"
+  },
+  "harmonization_20261127": {
+    "upstream_commit": "c228c976fe40919781b8002afa4175a04c64e96c",
+    "targets": [
+      "personal web deployment",
+      "R36H device personal build via Wi-Fi SSH"
+    ],
+    "adopted": [
+      "Upstream Beads implementation, pitch mapping and controls; personal override removed",
+      "Maintained Classic/Simplified editing and undo/redo",
+      "DigiSophie, Fatty and spatial inserts",
+      "MIDI recording, Launchpad and multi-controller support",
+      "Browser exports, WAV audition and audio improvements"
+    ],
+    "retained": [
+      "SQ80/ESQ adapted to selective voice processing and Layer allocation",
+      "Lucky",
+      "Personal appearance and browser persistence",
+      "Private library compatibility"
+    ],
+    "excluded": [
+      "Ableton Link and Link Audio, SDKs, dependencies, controls and runtime",
+      "MP3 and Opus sample codecs",
+      "Paused Vita"
+    ],
+    "instrument_ids": {
+      "SoundFont": 28,
+      "Monk": 29,
+      "AudioIn": 30,
+      "Layer": 31,
+      "DigiSophie": 32,
+      "Fatty": 33,
+      "SQ80": 34
+    },
+    "device_installation": "Migrate affected songs in place together with the app; preserve launcher, settings, private USER library and locally edited assets; verified paired app/song rollback",
+    "validation": "Exact source and results recorded in task receipts",
+    "format_policy": "Upstream identifiers and implementations are authoritative. Migrate affected personal songs/presets; no personal compatibility overrides.",
+    "browser_saves": "Owner will migrate later; excluded from this file migration"
   }
 }

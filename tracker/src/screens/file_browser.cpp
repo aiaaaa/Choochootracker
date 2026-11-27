@@ -1,5 +1,8 @@
 #include "screens.h"
 #include "file_browser.h"
+#include "audio_manager.h"
+#include "screen_instrument.h"
+#include "midi/midi_router.h"
 #include "corelib/corelib_file.h"
 #include "corelib_gfx.h"
 #include "screen_create_folder.h"
@@ -35,6 +38,31 @@ static int isFolderMode = 0;
 static void (*onFileSelected)(const char* path);
 static void (*onCancelled)(void);
 static void (*onPreview)(const char* path);
+static bool playHeld = false;
+static int previewOscillator = -1;
+static char midiPreviewPath[2048];
+static int getEntryIndex(void);
+
+bool fileBrowserHasMidiPreview(void) {
+  return currentScreen == &screenFileBrowser && onPreview && previewOscillator >= 0;
+}
+
+void fileBrowserMidiInput(const MidiPreviewIntent& intent) {
+  if (intent.stop) { audioManager.previewMidiNote(0, 0); return; }
+  int index = getEntryIndex();
+  if (index < 0 || index >= entryCount || entries[index].isDirectory) return;
+  char path[2048];
+  snprintf(path, sizeof(path), "%s%s%s", currentPath, PATH_SEPARATOR_STR, entries[index].name);
+  if (strcmp(path, midiPreviewPath)) {
+    if (audioManager.preparePreviewFile(path, &chipnomadState->project.instruments[cInstrument], previewOscillator)) {
+      screenMessage(MESSAGE_TIME_ERROR, "Cannot preview WAV");
+      midiPreviewPath[0] = 0;
+      return;
+    }
+    strcpy(midiPreviewPath, path);
+  }
+  audioManager.previewMidiNote(intent.note, intent.velocity);
+}
 static char pendingSavePath[2048];
 static ScrollState scrollState = {-1, 0, 0, 1};
 static bool optHeld = false;
@@ -164,6 +192,17 @@ void fileBrowserSetup(const char* title, const char* extension, const char* star
     cancelCallback, NULL);
 }
 
+void fileBrowserSetupSelected(const char* title, const char* extension, const char* startPath,
+    const char* selectedPath, void (*fileCallback)(const char*), void (*cancelCallback)(void)) {
+  fileBrowserSetupWithPreview(title, extension, startPath, fileCallback,
+    cancelCallback, NULL);
+  if (!selectedPath || !selectedPath[0]) return;
+  const char* separator = strrchr(selectedPath, PATH_SEPARATOR);
+  const char* name = separator ? separator + 1 : selectedPath;
+  fileBrowserRefreshWithSelection(name);
+  resetScrollStateOnSelectionChange();
+}
+
 int fileBrowserGetAdjacentPath(const char* currentPath, const char* extension,
   int direction, char* outputPath, int outputPathSize) {
   const char* separator = strrchr(currentPath, PATH_SEPARATOR);
@@ -193,7 +232,10 @@ int fileBrowserGetAdjacentPath(const char* currentPath, const char* extension,
 
 void fileBrowserSetupWithPreview(const char* title, const char* extension,
     const char* startPath, void (*fileCallback)(const char*),
-    void (*cancelCallback)(void), void (*previewCallback)(const char*)) {
+    void (*cancelCallback)(void), void (*previewCallback)(const char*), int midiOscillator) {
+  resetScrollStateOnSelectionChange();
+  previewOscillator = midiOscillator;
+  midiPreviewPath[0] = 0;
   strncpy(browserTitle, title, 31);
   browserTitle[31] = 0;
   strncpy(fileExtension, extension, sizeof(fileExtension) - 1);
@@ -223,6 +265,7 @@ void fileBrowserSetupFolderMode(const char* title, const char* startPath, const 
   onFileSelected = folderCallback;
   onCancelled = cancelCallback;
   onPreview = NULL;
+  previewOscillator = -1;
 
   fileBrowserSetStartPath(startPath);
   fileBrowserRefresh();
@@ -285,6 +328,10 @@ static void resetScrollState(void) {
 }
 
 static void resetScrollStateOnSelectionChange(void) {
+  if (midiPreviewPath[0]) {
+    audioManager.stopSamplePreview();
+    midiPreviewPath[0] = 0;
+  }
   scrollState.lastSelectedIndex = -1;
   resetScrollState();
 }
@@ -474,6 +521,24 @@ static void fileBrowserDraw(void) {
   }
 }
 
+void fileBrowserStopHeldPreview(void) {
+  if (!playHeld) return;
+  playHeld = false;
+  if (!midiPreviewPath[0]) audioManager.stopSamplePreview();
+}
+
+static void previewSelectedFile(void) {
+  int index = getEntryIndex();
+  if (index < 0 || index >= entryCount || entries[index].isDirectory) {
+    audioManager.stopSamplePreview();
+    return;
+  }
+  char path[2048];
+  snprintf(path, sizeof(path), "%s%s%s", currentPath, PATH_SEPARATOR_STR, entries[index].name);
+  midiPreviewPath[0] = 0;
+  onPreview(path);
+}
+
 static int fileBrowserInput(int keys, int tapCount) {
   int maxIndex = entryCount - 1;
   if (isFolderMode) maxIndex += 2;
@@ -502,6 +567,7 @@ static int fileBrowserInput(int keys, int tapCount) {
     }
 
     resetScrollStateOnSelectionChange();
+    if (playHeld && selectedIndex != oldSelectedIndex) previewSelectedFile();
 
     if (topIndex != oldTopIndex) {
       fileBrowserDraw();
@@ -565,15 +631,6 @@ static int fileBrowserInput(int keys, int tapCount) {
       }
     }
     return 1;
-  } else if (keys == keyPlay && onPreview) {
-    int entryIdx = getEntryIndex();
-    if (entryIdx >= 0 && entryIdx < entryCount && !entries[entryIdx].isDirectory) {
-      char fullPath[2048];
-      snprintf(fullPath, sizeof(fullPath), "%s%s%s", currentPath,
-        PATH_SEPARATOR_STR, entries[entryIdx].name);
-      onPreview(fullPath);
-    }
-    return 1;
   }
 
   return 0;
@@ -588,6 +645,8 @@ void fileBrowserSetPath(const char* path) {
 // AppScreen interface
 
 static void setup(int input) {
+  playHeld = false;
+  resetScrollStateOnSelectionChange();
   optHeld = false;
   optLongHandled = false;
 }
@@ -597,6 +656,8 @@ static void fullRedraw(void) {
 }
 
 static void draw(void) {
+  if (midiPreviewPath[0] && chipnomadGetPlaybackStatus(chipnomadState)->transportPlaying)
+    resetScrollStateOnSelectionChange();
   if (optHeld && !optLongHandled &&
       std::chrono::steady_clock::now() - optPressedAt >= std::chrono::milliseconds(OPT_HOLD_MS)) {
     fileBrowserGoUp();
@@ -608,6 +669,20 @@ static void draw(void) {
 }
 
 static int onInput(int isKeyDown, int keys, int tapCount) {
+  if (!isKeyDown && !(keys & keyPlay)) fileBrowserStopHeldPreview();
+  if (isKeyDown && keys == keyPlay && onPreview) {
+    if (!playHeld) {
+      playHeld = true;
+      previewSelectedFile();
+    }
+    return 1;
+  }
+  if (playHeld && (keys == (keyPlay | keyUp) || keys == (keyPlay | keyDown)))
+    keys &= ~keyPlay;
+  if (isKeyDown && keys == (keyPlay | keyOpt) && playHeld) {
+    fileBrowserStopHeldPreview();
+    keys = keyOpt;
+  }
   if (isKeyDown && keys == keyOpt) {
     if (!optHeld) {
       optHeld = true;

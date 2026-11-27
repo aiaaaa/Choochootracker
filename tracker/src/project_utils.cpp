@@ -1,7 +1,19 @@
 #include <algorithm>
 #include "project_utils.h"
+#include "edit_history.h"
 #include "pitch_table_utils.h"
+#include "playback_internal.h"
+#include "common.h"
 #include <string.h>
+
+void projectUtilsSeedSimplifiedPatterns(Project* project) {
+  // A new simplified-mode project starts with EMPTY song rows in both
+  // views — the user places patterns (allocated lazily by the phrase
+  // screen) wherever they want. This hook stays as the designated place
+  // for any future post-NEW setup of simplified projects; today it only
+  // validates the mode.
+  (void)project;
+}
 
 void projectInitAY(Project* project) {
   projectInit(project);
@@ -87,6 +99,8 @@ const char* instrumentTypeName(InstrumentType type) {
       return "aChChid";
     case InstrumentType::DrumSynth:
       return "Bogie";
+    case InstrumentType::DigiSophie:
+      return "DigiSophie";
     case InstrumentType::Monk: return "MonkSynth";
     case InstrumentType::AudioIn: return "Audio in";
     case InstrumentType::Layer: return "Layer";
@@ -94,6 +108,8 @@ const char* instrumentTypeName(InstrumentType type) {
       return "MME";
     case InstrumentType::Sintered:
       return "Sintered";
+    case InstrumentType::Bass808:
+      return "Fatty";
     case InstrumentType::Midi:
       return "MIDI Out";
     case InstrumentType::OPLL:
@@ -211,10 +227,68 @@ static int instrumentIsUsedInPhrases(Project* project, int instrumentIdx) {
   return 0;
 }
 
+int allocateTrackSlot(bool* freeSlots, int size, int track) {
+  if (!freeSlots || track < 0 || track >= PROJECT_MAX_TRACKS) return -1;
+  const int start = (track + 1) * 16;
+  const int fallback = (start + 128) % 256;
+  for (int pass = 0; pass < 3; ++pass) {
+    int first = pass == 0 ? start : pass == 1 ? fallback : 0;
+    int end = pass == 2 ? size : first + 16;
+    if (end > size) end = size;
+    for (int i = first; i < end; ++i) {
+      if (freeSlots[i]) {
+        freeSlots[i] = false;
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+bool chainSlotIsPristine(Project* p, int chain) {
+  for (const auto& row : p->chains[chain].rows)
+    if (row.phrase != EMPTY_VALUE_16 || row.transpose != 0) return false;
+  return true;
+}
+
+int findEmptyChainForTrack(Project* p, int track) {
+  if (!p) return EMPTY_VALUE_16;
+  bool freeSlots[PROJECT_MAX_CHAINS];
+  for (int i = 0; i < PROJECT_MAX_CHAINS; ++i)
+    freeSlots[i] = chainSlotIsPristine(p, i) && p->chainToPatternMap[i] == EMPTY_VALUE_16;
+  for (const auto& row : p->song)
+    for (auto c : row)
+      if (c < PROJECT_MAX_CHAINS) freeSlots[c] = false;
+  for (auto c : p->patternToChainMap)
+    if (c < PROJECT_MAX_CHAINS) freeSlots[c] = false;
+  int slot = allocateTrackSlot(freeSlots, PROJECT_MAX_CHAINS, track);
+  return slot >= 0 && editHistoryCapture(p, EditObject::chain, slot) ? slot : EMPTY_VALUE_16;
+}
+
+void collectFreePhraseSlots(Project* p, bool* freeSlots) {
+  for (int i = 0; i < PROJECT_MAX_PHRASES; ++i) freeSlots[i] = phraseIsEmpty(p, i);
+  for (const auto& chain : p->chains)
+    for (const auto& row : chain.rows)
+      if (row.phrase < PROJECT_MAX_PHRASES) freeSlots[row.phrase] = false;
+  for (const auto& pattern : p->patterns)
+    for (const auto& bar : pattern.bars)
+      if (bar.phrase < PROJECT_MAX_PHRASES) freeSlots[bar.phrase] = false;
+}
+
+int findEmptyPhraseForTrack(Project* p, int track) {
+  if (!p) return EMPTY_VALUE_16;
+  bool freeSlots[PROJECT_MAX_PHRASES];
+  collectFreePhraseSlots(p, freeSlots);
+  int slot = allocateTrackSlot(freeSlots, PROJECT_MAX_PHRASES, track);
+  return slot >= 0 && editHistoryCapture(p, EditObject::phrase, slot) ? slot : EMPTY_VALUE_16;
+}
+
 // Find empty chain slot (empty and not used in project)
 int findEmptyChain(Project* project, int start) {
   for (int i = start; i < PROJECT_MAX_CHAINS; i++) {
-    if (chainIsEmpty(project, i) && !chainIsUsedInSong(project, i)) return i;
+    if (chainIsEmpty(project, i) && !chainIsUsedInSong(project, i)) {
+      return editHistoryCapture(project, EditObject::chain, i) ? i : EMPTY_VALUE_16;
+    }
   }
   return EMPTY_VALUE_16;
 }
@@ -222,7 +296,9 @@ int findEmptyChain(Project* project, int start) {
 // Find empty phrase slot (empty and not used in project)
 int findEmptyPhrase(Project* project, int start) {
   for (int i = start; i < PROJECT_MAX_PHRASES; i++) {
-    if (phraseIsEmpty(project, i) && !phraseIsUsedInChains(project, i)) return i;
+    if (phraseIsEmpty(project, i) && !phraseIsUsedInChains(project, i)) {
+      return editHistoryCapture(project, EditObject::phrase, i) ? i : EMPTY_VALUE_16;
+    }
   }
   return EMPTY_VALUE_16;
 }
@@ -471,9 +547,9 @@ uint8_t lookupInstrument(Project* p, int songRow, int chainRow, int phraseRow, i
   int pr = phraseRow;
 
   do {
-    // Get current chain
-    uint16_t chainIdx = p->song[sr][track];
-    if (chainIdx == EMPTY_VALUE_16) {
+    // Get current cell (chain in classic, pattern in simplified view).
+    uint16_t cellIdx = p->song[sr][track];
+    if (cellIdx == EMPTY_VALUE_16) {
       // Move to previous song row
       if (--sr < 0) return EMPTY_VALUE_8;
       cr = 15;
@@ -481,8 +557,10 @@ uint8_t lookupInstrument(Project* p, int songRow, int chainRow, int phraseRow, i
       continue;
     }
 
-    // Get current phrase
-    uint16_t phraseIdx = p->chains[chainIdx].rows[cr].phrase;
+    // Get current phrase via the viewMode-aware resolver. In classic this
+    // reads p->chains[cellIdx].rows[cr].phrase; in simplified it reads
+    // p->patterns[cellIdx].bars[cr].phrase.
+    uint16_t phraseIdx = playbackResolvePhraseAt(p, sr, track, cr);
     if (phraseIdx == EMPTY_VALUE_16) {
       // Move to previous chain row
       if (--cr < 0) {

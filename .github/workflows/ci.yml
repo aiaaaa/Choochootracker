@@ -26,4 +26,6 @@ jobs:
           grep -Fq '<canvas id="canvas"' web/index.html
           ! grep -Eq '^WEB_CFLAGS.*DESKTOP_BUILD' tracker/Makefile.web
       - name: Test browser storage queue
-        run: node --test tools/test_web_storage.cjs
+        run: node --test tools/test_web_storage.cjs tools/test_lucky_relay.cjs web/tests/*.cjs
+      - name: Test offline personal format migration
+        run: python3 -m unittest discover -s tools -p test_migrate_personal_format.py

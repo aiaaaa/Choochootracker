@@ -2,6 +2,7 @@
 #include "screen_midi.h"
 #include "common.h"
 #include "app.h"
+#include "edit_history.h"
 #include "corelib_gfx.h"
 #include "corelib_mainloop.h"
 #include "screens.h"
@@ -16,14 +17,16 @@
 
 #ifdef ANDROID_BUILD
 static constexpr int workingFolderRow = 7;
-static constexpr int baseQuitRow = 8;
+static constexpr int historyRow = 8;
+static constexpr int baseQuitRow = 9;
 static char workingFolderStatus[256];
 static void refreshWorkingFolderStatus(void) {
   if (fileGetWorkingFolderStatus(workingFolderStatus, sizeof(workingFolderStatus)) != 0)
     snprintf(workingFolderStatus, sizeof(workingFolderStatus), "Unavailable");
 }
 #else
-static constexpr int baseQuitRow = 7;
+static constexpr int historyRow = 7;
+static constexpr int baseQuitRow = 8;
 #endif
 
 #ifdef CHOOCHOO_EXPERIMENTAL_MOD_LUCKY
@@ -84,6 +87,7 @@ static void drawCursor(int col, int row) {
 #endif
   if (row < 6) { static const int widths[] = {8, 5, 4, 6, 5, 8}; gfxCursor(0, 2 + row, widths[row]); }
   else if (row == 6) gfxCursor(0, 10, 14);
+  else if (row == historyRow) gfxCursor(0, 14, 12);
 #ifdef ANDROID_BUILD
   else if (row == workingFolderRow) gfxCursor(0, 12, 14);
 #endif
@@ -111,6 +115,7 @@ int screenSettingsTouchCell(int col, int row, int* targetCol, int* targetRow) {
     return 0;
   }
 #endif
+  else if (row == 14) { field = historyRow; width = 12; }
   else if (row == 18) { field = quitRow; width = 19; }
   if (field < 0 || col < 0 || col >= width) return 0;
   if (targetCol) *targetCol = column;
@@ -121,7 +126,7 @@ static void noHeader(int, CellState) {}
 static void drawField(int col, int row, CellState state) {
   const ColorScheme cs = appSettings.colorScheme;
   gfxSetFgColor(cs.textDefault);
-  if (row < 6) { static const char* labels[] = {"Controls", "Audio", "MIDI", "Synths", "Mixer", "Graphics"}; gfxSetFgColor(state == CellState::focus ? cs.textValue : cs.textDefault); gfxPrint(0, 2 + row, labels[row]); }
+  if (row < 6) { static const char* labels[] = {"Controls", "Audio", "MIDI", "Synths", "Mixer", "Graphics"}; gfxSetFgColor(state == CellState::focus ? cs.cursor : cs.textDefault); gfxPrint(0, 2 + row, labels[row]); }
 #ifdef CHOOCHOO_EXPERIMENTAL_MOD_LUCKY
   else if (row == luckyRow) {
     auto lucky = modLucky::service().status();
@@ -129,15 +134,16 @@ static void drawField(int col, int row, CellState state) {
     const char* labels[] = {"NEXT", "PLAY", "LOAD"};
     for (int i = 0; i < 3; ++i) {
       bool enabled = !lucky.busy() && (i == 0 || (i == 1 && lucky.candidate) || (i == 2 && lucky.canLoad()));
-      int color = enabled ? (state == CellState::focus && i == col ? cs.textValue : cs.textDefault) : cs.textEmpty;
+      int color = enabled ? (state == CellState::focus && i == col ? cs.cursor : cs.textDefault) : cs.textEmpty;
       gfxSetFgColor(color); gfxPrint(luckyX[i], 17, labels[i]);
     }
   }
 #endif
-  else if (row == 6) { gfxSetFgColor(state == CellState::focus ? cs.textValue : cs.textDefault); gfxPrint(0, 10, "Support report"); }
+  else if (row == 6) { gfxSetFgColor(state == CellState::focus ? cs.cursor : cs.textDefault); gfxPrint(0, 10, "Support report"); }
+  else if (row == historyRow) { gfxSetFgColor(state == CellState::focus ? cs.cursor : cs.textDefault); gfxPrint(0, 14, "Edit history"); }
 #ifdef ANDROID_BUILD
   else if (row == workingFolderRow) {
-    gfxSetFgColor(state == CellState::focus ? cs.textValue : cs.textDefault);
+    gfxSetFgColor(state == CellState::focus ? cs.cursor : cs.textDefault);
     gfxPrint(0, 12, "Working folder");
     gfxPrint(23, 12, strncmp(workingFolderStatus, "Folder:", 7) == 0 ? "FOLDER " :
       strncmp(workingFolderStatus, "Shared", 6) == 0 ? "SHARED " :
@@ -145,7 +151,7 @@ static void drawField(int col, int row, CellState state) {
       strcmp(workingFolderStatus, "Unavailable") == 0 ? "N/A    " : "PRIVATE");
   }
 #endif
-  else if (row == quitRow) { gfxSetFgColor(state == CellState::focus ? cs.textValue : cs.textDefault); gfxPrint(0, 18, "Quit ChooChooTracker"); }
+  else if (row == quitRow) { gfxSetFgColor(state == CellState::focus ? cs.cursor : cs.textDefault); gfxPrint(0, 18, "Quit ChooChooTracker"); }
 }
 static int onEdit(int col, int row, CellEditAction action) {
 #ifdef CHOOCHOO_EXPERIMENTAL_MOD_LUCKY
@@ -181,11 +187,12 @@ static int onEdit(int col, int row, CellEditAction action) {
   else if (row == workingFolderRow) {
     if (strcmp(workingFolderStatus, "Unavailable") == 0) screenMessage(MESSAGE_TIME, "Not available in this build");
     else filePickWorkingFolder();
-    return 0;
+    return 1;
   }
 #endif
+  else if (row == historyRow) { editHistoryOpenMenu(); return 1; }
   else if (row == quitRow) { mainLoopTriggerQuit(); return 1; }
-  return 0;
+  return row <= 5;
 }
 static ScreenData data = {
   .rows = quitRow + 1, .cursorRow = 0, .cursorCol = 0, .topRow = 0, .selectMode = -1,
@@ -206,7 +213,7 @@ static int onInput(int isKeyDown, int keys, int taps) {
   }
   if (keys & (keyUp | keyDown | keyLeft | keyRight)) luckyFocusPending = false;
 #endif
-  if (keys == keyOpt || keys == (keyUp | keyShift)) { screenSetup(&screenSong, 0); return 1; }
+  if (keys == (keyUp | keyShift)) { screenSetup(&screenSong, 0); return 1; }
   return screenInput(&data, isKeyDown, keys, taps);
 }
 #ifdef CHOOCHOO_EXPERIMENTAL_MOD_LUCKY

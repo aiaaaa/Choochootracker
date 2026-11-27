@@ -1,6 +1,7 @@
 #include "doctest.h"
 #include "common.h"
 #include "app.h"
+#include "edit_history.h"
 #include "app_ui_mock.h"
 #include "chipnomad_lib_live_stick.h"
 #include "corelib_file.h"
@@ -9,9 +10,16 @@
 #include "project_utils.h"
 #include "screens/screen_settings.h"
 #include "screen_audio_input.h"
+#include "midi/midi_router.h"
+#include "audio_manager.h"
+#include "selection_popup.h"
+#include "screen_instrument.h"
+#include "synth/braids_voice.h"
+#include "synth/mme_voice.h"
 
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -39,8 +47,27 @@ char indicator() {
   return mockGfxCells[19][39];
 }
 
+struct MidiButtonInput {
+  std::deque<uint8_t> values;
+  MidiBackend backend{};
+  MidiButtonInput() {
+    backend.userdata = &values;
+    backend.pollInput = [](void* userdata, MidiEvent* event) {
+      auto& pending = *static_cast<std::deque<uint8_t>*>(userdata);
+      if (pending.empty()) return 0;
+      *event = {0, 0xb0, 0, 41, pending.front()};
+      pending.pop_front();
+      return 1;
+    };
+    backend.scheduleOutput = [](void*, const MidiEvent*, uint64_t) {};
+    midiRouterSetBackend(&backend);
+  }
+  ~MidiButtonInput() { midiRouterSetBackend(nullptr); }
+};
+
 struct StickLiveFixture {
   AppSettings savedSettings = appSettings;
+  int savedInstrument = cInstrument;
   ChipNomadState* savedState = chipnomadState;
   std::filesystem::path originalPath = std::filesystem::current_path();
   std::filesystem::path testPath = std::filesystem::temp_directory_path() /
@@ -86,6 +113,13 @@ struct StickLiveFixture {
     appSetup();
     appActivateProject();
     currentScreen = &screenSong;
+    // The spine routes Project/Settings + SHIFT+RIGHT to the Chain screen
+    // only when the Song cursor sits on a non-empty cell (an empty cell
+    // lands on Song instead — the chain screen would show garbage). Give
+    // every song row a chain so the classic spine holds.
+    for (int row = 0; row < PROJECT_MAX_LENGTH; ++row)
+      for (int track = 0; track < PROJECT_MAX_TRACKS; ++track)
+        chipnomadState->project.song[row][track] = 0;
   }
   ~StickLiveFixture() {
     inputRawCallback = nullptr;
@@ -97,12 +131,33 @@ struct StickLiveFixture {
     mockAudioRestartResult = 0;
     chipnomadState = savedState;
     appSettings = savedSettings;
+    cInstrument = savedInstrument;
     chipnomadSetLiveStickEnabled(0);
     chipnomadSetMotionRecordMode(0, 0);
     std::filesystem::current_path(originalPath);
     std::filesystem::remove_all(testPath);
     if (!realSettingsPath.empty()) std::filesystem::remove(realSettingsPath);
   }
+};
+
+struct MidiNoteInput {
+  std::deque<MidiEvent> events;
+  MidiBackend backend{};
+  uint64_t now = 1000000;
+  MidiNoteInput() {
+    backend.userdata = this;
+    backend.pollInput = [](void* data, MidiEvent* event) {
+      auto& pending = static_cast<MidiNoteInput*>(data)->events;
+      if (pending.empty()) return 0;
+      *event = pending.front();
+      pending.pop_front();
+      return 1;
+    };
+    backend.nowMicros = [](void* data) { return static_cast<MidiNoteInput*>(data)->now; };
+    backend.scheduleOutput = [](void*, const MidiEvent*, uint64_t) {};
+    midiRouterSetBackend(&backend);
+  }
+  ~MidiNoteInput() { midiRouterSetBackend(nullptr); }
 };
 }
 
@@ -116,6 +171,7 @@ TEST_CASE_FIXTURE(StickLiveFixture, "Shift horizontal navigation exits branch sc
     {&screenSynthSettings,&screenMixer,&screenChain},
     {&screenMixerSettings,&screenMixer,&screenChain},
     {&screenGraphicsSettings,&screenMixer,&screenChain},
+    {&screenBackgroundSettings,&screenMixer,&screenChain},
     {&screenTrackVisuals,&screenMixer,&screenChain},
     {&screenMidi,&screenMixer,&screenChain},
     {&screenMidiChannelMap,&screenMixer,&screenChain},
@@ -142,6 +198,332 @@ TEST_CASE_FIXTURE(StickLiveFixture, "Shift horizontal navigation exits branch sc
 }
 
 TEST_SUITE("Stick live") {
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI Auto routes unique instrument associations and preserves release ownership") {
+  MidiNoteInput midi;
+  auto& p = chipnomadState->project;
+  projectInitAY(&p);
+  for (auto& row : p.song) for (auto& cell : row) cell = EMPTY_VALUE_16;
+  getInstrumentFunctions(InstrumentType::AY1).init(&p.instruments[1]);
+  getInstrumentFunctions(InstrumentType::AY1).init(&p.instruments[2]);
+  p.song[0][1] = 1;
+  p.chains[1].rows[0].phrase = 1;
+  p.patterns[1].length = 1;
+  p.patterns[1].bars[0].phrase = 1;
+  p.phrases[1].rows[0].instrument = 1;
+  chipnomadInitChips(chipnomadState, 48000, nullptr);
+  float audio[4096]{};
+  auto send = [&](bool down, uint8_t channel = 15) {
+    midi.events.push_back({midi.now, (uint8_t)(down ? 0x90 : 0x80), channel, 60, (uint8_t)(down ? 100 : 0)});
+    appOnEvent({MainLoopEvent::tick});
+    chipnomadRender(chipnomadState, audio, 2048);
+  };
+  for (auto view : {ViewMode::classic, ViewMode::simplified}) {
+    p.viewMode = view;
+    REQUIRE(chipnomadQueueProjectRefresh(chipnomadState));
+    *pSongTrack = 0;
+    cInstrument = 1;
+    currentScreen = &screenInstrument;
+    send(true);
+    CHECK(chipnomadState->playbackState.tracks[1].midiHeld);
+    CHECK(chipnomadState->playbackState.tracks[1].note.instrument == 1);
+    CHECK(*pSongTrack == 0);
+    *pSongTrack = 2;
+    currentScreen = &screenMixer;
+    send(false);
+    CHECK_FALSE(chipnomadState->playbackState.tracks[1].midiHeld);
+    *pSongTrack = 0;
+    currentScreen = &screenPhrase;
+    const auto savedPhraseInstrument = mockPhraseMidiInstrument;
+    mockPhraseMidiInstrument = 1;
+    send(true);
+    CHECK(chipnomadState->playbackState.tracks[0].midiHeld);
+    send(false);
+    mockPhraseMidiInstrument = savedPhraseInstrument;
+    currentScreen = &screenInstrument;
+    int8_t mapping[16];
+    memset(mapping, -1, sizeof(mapping));
+    mapping[0] = 1;
+    midiRouterSetChannelInstrumentMap(chipnomadState->midiRouter, mapping);
+    send(true, 0);
+    CHECK(chipnomadState->playbackState.tracks[0].midiHeld);
+    send(false, 0);
+    getInstrumentFunctions(InstrumentType::Layer).init(&p.instruments[3]);
+    p.instruments[3].chip.layer.entries[0].instrument = 1;
+    p.phrases[1].rows[0].instrument = 3;
+    send(true);
+    CHECK(chipnomadState->playbackState.tracks[1].midiHeld);
+    send(false);
+    p.phrases[1].rows[0].instrument = 1;
+    p.song[0][2] = 1;
+    *pSongTrack = 0;
+    currentScreen = &screenInstrument;
+    send(true);
+    CHECK(chipnomadState->playbackState.tracks[0].midiHeld);
+    send(false);
+    p.song[0][2] = EMPTY_VALUE_16;
+    cInstrument = 2;
+    send(true);
+    CHECK(chipnomadState->playbackState.tracks[0].note.instrument == 2);
+    send(false);
+  }
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI Auto auditions Braids and MME with release and REC off") {
+  MidiNoteInput midi;
+  auto& p = chipnomadState->project;
+  projectInitAY(&p);
+  *pSongTrack = 0;
+  cInstrument = 1;
+  currentScreen = &screenInstrument;
+  float audio[4096]{};
+  for (auto type : {InstrumentType::Braids, InstrumentType::MME}) {
+    CAPTURE((int)type);
+    getInstrumentFunctions(type).init(&p.instruments[1]);
+    InstrumentVoicePostSettings& envelope = type == InstrumentType::Braids
+      ? static_cast<InstrumentVoicePostSettings&>(p.instruments[1].chip.braids)
+      : static_cast<InstrumentVoicePostSettings&>(p.instruments[1].chip.mme);
+    envelope.attack = envelope.decay = 0;
+    envelope.sustain = 255;
+    envelope.release = 16;
+    chipnomadInitChips(chipnomadState, 48000, nullptr);
+    midi.events.push_back({midi.now, 0x90, 15, 60, 100});
+    appOnEvent({MainLoopEvent::tick});
+    chipnomadRender(chipnomadState, audio, 2048);
+    REQUIRE(chipnomadState->playbackState.tracks[0].note.instrument == 1);
+    REQUIRE(chipnomadState->playbackState.tracks[0].midiHeld);
+    auto level = [&]() {
+      return type == InstrumentType::Braids ? chipnomadState->braidsVoices[0][0]->envelopeLevel()
+                                           : chipnomadState->mmeVoices[0][0]->envelopeLevel();
+    };
+    REQUIRE(level() > .5f);
+    midi.events.push_back({midi.now, 0x80, 15, 60, 0});
+    appOnEvent({MainLoopEvent::tick});
+    for (int i = 0; i < 4; ++i) chipnomadRender(chipnomadState, audio, 2048);
+    CHECK_FALSE(chipnomadState->playbackState.tracks[0].midiHeld);
+    CHECK(level() == 0);
+  }
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI Auto Channel plays the phrase instrument with REC off") {
+  MidiNoteInput midi;
+  int savedInstrument = cInstrument;
+  auto savedPhraseInstrument = mockPhraseMidiInstrument;
+  cInstrument = 1;
+  mockPhraseMidiInstrument = 2;
+  auto& project = chipnomadState->project;
+  projectInitAY(&project);
+  project.instruments[1].type = project.instruments[2].type = InstrumentType::AY1;
+  chipnomadInitChips(chipnomadState, 48000, nullptr);
+  REQUIRE(chipnomadQueueProjectRefresh(chipnomadState));
+  float audio[4096]{};
+  chipnomadRender(chipnomadState, audio, 2048);
+  *pSongTrack = 0;
+  currentScreen = &screenPhrase;
+  projectModified = 0;
+  midi.events.push_back({1000, 0x90, 15, 60, 100});
+  appOnEvent({MainLoopEvent::tick});
+  chipnomadRender(chipnomadState, audio, 2048);
+  CHECK(chipnomadState->playbackState.tracks[0].note.instrument == 2);
+  CHECK(chipnomadState->playbackState.tracks[0].note.pitchBase == 48);
+  CHECK(projectModified == 0);
+  MidiRecordEvent recorded{};
+  CHECK_FALSE(chipnomadConsumeMidiRecordEvent(chipnomadState, &recorded));
+  midi.events.push_back({2000, 0x80, 15, 60, 0});
+  appOnEvent({MainLoopEvent::tick});
+  chipnomadRender(chipnomadState, audio, 2048);
+  currentScreen = &screenInstrument;
+  midi.events.push_back({3000, 0x90, 15, 64, 90});
+  appOnEvent({MainLoopEvent::tick});
+  chipnomadRender(chipnomadState, audio, 2048);
+  CHECK(chipnomadState->playbackState.tracks[0].note.instrument == 1);
+  CHECK(chipnomadState->playbackState.tracks[0].note.pitchBase == 52);
+  CHECK(projectModified == 0);
+  auto play = [&](const AppScreen* screen, int expectedInstrument) {
+    currentScreen = screen;
+    midi.events.push_back({4000, 0x90, 15, 67, 90});
+    appOnEvent({MainLoopEvent::tick});
+    chipnomadRender(chipnomadState, audio, 2048);
+    CHECK(chipnomadState->playbackState.tracks[0].note.instrument == expectedInstrument);
+  };
+  cInstrument = 2;
+  play(&screenModulation, 2);
+  cInstrument = 1;
+  play(&screenMixer, 2);
+  mockTableMidiInstrument = 1;
+  play(&screenTable, 1);
+  play(&screenMixer, 1);
+  mockPoolMidiInstrument = 2;
+  play(&screenInstrumentPool, 2);
+  mockPoolMidiInstrument = 1;
+  play(&screenInstrumentPool, 1);
+  play(&screenMixer, 1);
+  mockTableMidiInstrument = mockPoolMidiInstrument = EMPTY_VALUE_8;
+  cInstrument = savedInstrument;
+  mockPhraseMidiInstrument = savedPhraseInstrument;
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI REC records only the final release on its original track") {
+  MidiNoteInput midi;
+  auto savedPhraseInstrument = mockPhraseMidiInstrument;
+  mockPhraseMidiInstrument = 0;
+  auto& project = chipnomadState->project;
+  projectInitAY(&project);
+  project.tickRate = 48;
+  project.instruments[0].type = InstrumentType::AY1;
+  project.song[0][0] = 0;
+  project.chains[0].rows[0].phrase = 0;
+  project.phrases[0].rows[0].instrument = 0;
+  chipnomadInitChips(chipnomadState, 48000, nullptr);
+  playbackInit(&chipnomadState->playbackState, &chipnomadState->audioProject);
+  REQUIRE(chipnomadQueuePlaybackStartSong(chipnomadState, 0, 0, 1));
+  float audio[2000]{};
+  auto render = [&] {
+    chipnomadRender(chipnomadState, audio, 1000);
+    midi.now += 20833;
+  };
+  render();
+  REQUIRE(chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].mode == PlaybackMode::song);
+  currentScreen = &screenPhrase;
+  *pSongTrack = 0;
+  motion(keyMotionRecord, true);
+  REQUIRE(chipnomadMotionMode() == 1);
+  auto send = [&](uint8_t type, uint8_t note, uint8_t velocity) {
+    midi.events.push_back({midi.now, type, 15, note, velocity});
+    appOnEvent({MainLoopEvent::tick});
+    render();
+  };
+  MidiRecordEvent recorded{};
+  send(0x90, 60, 100);
+  INFO("MIDI instrument: ", chipnomadState->playbackState.tracks[0].note.instrument,
+    ", mode: ", (int)chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].mode,
+    ", record overflow: ", chipnomadGetMidiRecordOverflow(chipnomadState));
+  REQUIRE(chipnomadConsumeMidiRecordEvent(chipnomadState, &recorded));
+  CHECK(recorded.note == 48);
+  send(0x90, 64, 90);
+  REQUIRE(chipnomadConsumeMidiRecordEvent(chipnomadState, &recorded));
+  CHECK(recorded.note == 52);
+  send(0x80, 64, 0);
+  CHECK_FALSE(chipnomadConsumeMidiRecordEvent(chipnomadState, &recorded));
+  for (int i = 0; i < 6; ++i) render();
+  *pSongTrack = 1;
+  send(0x80, 60, 0);
+  appOnEvent({MainLoopEvent::tick});
+  CHECK(project.phrases[0].rows[1].note == NOTE_OFF);
+  CHECK(project.phrases[0].rows[1].instrument == EMPTY_VALUE_8);
+  CHECK(project.phrases[0].rows[1].volume == EMPTY_VALUE_16);
+  CHECK(projectModified);
+  motion(keyMotionRecord, false);
+  mockPhraseMidiInstrument = savedPhraseInstrument;
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI Auto Channel and recording mode persist and reject invalid settings") {
+  CHECK(appSettings.midiAutoChannel == 16);
+  CHECK(appSettings.midiRecordMode == MidiRecordMode::quantized);
+  appSettings.midiAutoChannel = 12;
+  appSettings.midiRecordMode = MidiRecordMode::free;
+  REQUIRE(settingsSave() == 0);
+  REQUIRE(settingsLoad() == 0);
+  CHECK(appSettings.midiAutoChannel == 12);
+  CHECK(appSettings.midiRecordMode == MidiRecordMode::free);
+  std::ofstream(realSettingsPath) << "midiAutoChannel: 17\nmidiRecordMode: INVALID\n";
+  REQUIRE(settingsLoad() == 0);
+  CHECK(appSettings.midiAutoChannel == 16);
+  CHECK(appSettings.midiRecordMode == MidiRecordMode::quantized);
+  std::ofstream(realSettingsPath) << "midiAutoChannel: 0\nmidiRecordMode: FREE\n";
+  REQUIRE(settingsLoad() == 0);
+  CHECK(appSettings.midiAutoChannel == 0);
+  CHECK(appSettings.midiRecordMode == MidiRecordMode::free);
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "Motion DEL preserves notes and timing while erasing only mapped FX") {
+  bool mapped = false;
+  SUBCASE("without stick mappings") {}
+  SUBCASE("with a stick destination") { mapped = true; }
+  auto& project = chipnomadState->project;
+  projectInitAY(&project);
+  project.tickRate = 48;
+  project.tracksCount = 2;
+  if (mapped) {
+    auto& mod = project.instruments[0].modulation[0];
+    mod = {};
+    mod.type = ModulationType::StickLinear;
+    mod.destination = getInstrumentFunctions(project.instruments[0].type).modDestinationsCount + 1 + genericModTrackPan;
+    mod.amount = 127;
+  }
+  for (int track = 0; track < 2; ++track) {
+    project.song[0][track] = track;
+    project.chains[track].rows[0].phrase = track;
+    for (auto& row : project.phrases[track].rows) {
+      row.note = 48 + track;
+      row.instrument = 0;
+      row.volume = 100;
+      row.fx[0] = {fxPAN, 80};
+      row.fx[1] = {fxTPN, 64};
+      row.fx[2] = {fxDEL, 2};
+    }
+  }
+  chipnomadInitChips(chipnomadState, 48000, nullptr);
+  playbackInit(&chipnomadState->playbackState, &chipnomadState->audioProject);
+  *pSongTrack = 0;
+  projectModified = 0;
+  motion(keyMotionErase, true);
+  REQUIRE(chipnomadQueuePlaybackStartSong(chipnomadState, 0, 0, 1));
+  float audio[2000]{};
+  for (int i = 0; i < 48; ++i) {
+    if (i == 24) *pSongTrack = 1;
+    chipnomadRender(chipnomadState, audio, 1000);
+    appOnEvent({MainLoopEvent::tick});
+  }
+  int erased = 0;
+  for (int track = 0; track < 2; ++track) {
+    for (const auto& row : project.phrases[track].rows) {
+      CHECK(row.note == 48 + track);
+      CHECK(row.instrument == 0);
+      CHECK(row.volume == 100);
+      CHECK(row.fx[0].command == fxPAN);
+      CHECK(row.fx[0].value == 80);
+      CHECK(row.fx[2].command == fxDEL);
+      CHECK(row.fx[2].value == 2);
+      if (row.fx[1].command == FX_ID_EMPTY) ++erased;
+      else {
+        CHECK(row.fx[1].command == fxTPN);
+        CHECK(row.fx[1].value == 64);
+      }
+    }
+  }
+  CHECK((erased > 0) == mapped);
+  CHECK(projectModified == mapped);
+  motion(keyMotionErase, false);
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI menu exposes saved Auto Channel and Quantized Free controls") {
+  screenMidi.fullRedraw();
+  REQUIRE(mockScreenData);
+  auto* screen = mockScreenData;
+  CHECK(screen->rows == 10);
+  screen->drawField(0, 7, CellState::focus);
+  CHECK(std::string(mockGfxCells[12], 12) == "Auto channel");
+  screen->drawField(0, 8, CellState::focus);
+  CHECK(std::string(mockGfxCells[13] + 16, 9) == "QUANTIZED");
+  CHECK(screen->onEdit(0, 8, CellEditAction::tap));
+  CHECK(appSettings.midiRecordMode == MidiRecordMode::free);
+  CHECK(screen->onEdit(0, 7, CellEditAction::decrease));
+  CHECK(appSettings.midiAutoChannel == 15);
+  REQUIRE(settingsLoad() == 0);
+  CHECK(appSettings.midiAutoChannel == 15);
+  CHECK(appSettings.midiRecordMode == MidiRecordMode::free);
+  CHECK(appSettings.launchpadMiniMk3Enabled == 0);
+  screen->drawField(0, 9, CellState::focus);
+  CHECK(std::string(mockGfxCells[14], 27) == "Launchpad Mini MK3 Support:");
+  CHECK(std::string(mockGfxCells[14] + 28, 3) == "OFF");
+  CHECK(screen->onEdit(0, 9, CellEditAction::tap));
+  CHECK(appSettings.launchpadMiniMk3Enabled == 1);
+  REQUIRE(settingsLoad() == 0);
+  CHECK(appSettings.launchpadMiniMk3Enabled == 1);
+  CHECK(screen->onEdit(0, 9, CellEditAction::tap));
+  CHECK(appSettings.launchpadMiniMk3Enabled == 0);
+}
+
 TEST_CASE_FIXTURE(StickLiveFixture, "FM motion records one native command without a selector") {
   auto& row=chipnomadState->project.phrases[0].rows[0];
   phraseClear(&chipnomadState->project.phrases[0]);
@@ -377,9 +759,9 @@ TEST_CASE_FIXTURE(StickLiveFixture, "Settings menus and audio controls align") {
   screenSettings.fullRedraw();
   REQUIRE(mockScreenData != nullptr);
 #ifdef CHOOCHOO_EXPERIMENTAL_MOD_LUCKY
-  CHECK(mockScreenData->rows == 9);
+  CHECK(mockScreenData->rows == 10);
 #else
-  CHECK(mockScreenData->rows == 8);
+  CHECK(mockScreenData->rows == 9);
 #endif
   auto* screen = mockScreenData;
   const char* labels[] = {"Controls", "Audio", "MIDI", "Synths", "Mixer", "Graphics", "Quit ChooChooTracker"};
@@ -691,10 +1073,481 @@ TEST_CASE_FIXTURE(StickLiveFixture, "audio sample rate settings accept only 32 o
 
 TEST_SUITE("MIDI settings") {
 
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI CC destination combines target and parameter with the standard popup") {
+  auto& project = chipnomadState->project;
+  project.tracksCount = 2;
+  getInstrumentFunctions(InstrumentType::Braids).init(&project.instruments[3]);
+  std::strcpy(project.instruments[3].name, "Long Bass Name");
+  screenMidiCC.setup(0);
+  screenMidiCC.fullRedraw();
+  auto* data = mockScreenData;
+  REQUIRE(data);
+  CHECK(data->getColumnCount(0) == 4);
+  CHECK(data->rows == 64);
+  CHECK(screenMidiCC.getPlaybackLevel() == ScreenPlaybackLevel::song);
+  CHECK(screenMidiCC.onInput(1, keyPlay, 0) == 0);
+  gfxClear();
+  data->drawStatic();
+  data->drawField(3, 0, CellState::normal);
+  CHECK(std::string(mockGfxCells[1] + 14, 11) == "DESTINATION");
+  CHECK(std::string(mockGfxCells[2] + 14, 10) == "Unassigned");
+  currentScreen = &screenMidiCC;
+  gfxPrint(34, 3, "VALUE!");
+  appDraw();
+  CHECK(std::string(mockGfxCells[3] + 34, 6) == "VALUE!"); // No playback sidebar over the table.
+  project.midiCCMappings[0].cc = 1;
+  CHECK(data->onEdit(2, 0, CellEditAction::decrease) == 1); // Blank rows do not reserve CC 0.
+  CHECK(project.midiCCMappings[0].cc == 0);
+  project.midiCCMappings[1].destination = midiCCDestinationTrackMute;
+  project.midiCCMappings[0].cc = 1;
+  CHECK(data->onEdit(2, 0, CellEditAction::decrease) == 0); // Real assignments still prevent duplicates.
+  CHECK(project.midiCCMappings[0].cc == 1);
+  project.midiCCMappings[1].destination = midiCCDestinationNone;
+
+  data->cursorRow = 63;
+  data->cursorCol = 3;
+  data->topRow = 55;
+  auto& mapping = project.midiCCMappings[63];
+  projectModified = 0;
+  currentScreen = &screenMidiCC;
+  auto open = [&] {
+    screenMidiCC.onInput(1, keyEdit, 1);
+    CHECK(currentScreen == &screenMidiCC); // Wait for release, allowing EDIT+L/R.
+    screenMidiCC.onInput(0, 0, 1);
+    REQUIRE(currentScreen == &screenSelectionPopup);
+    screenSelectionPopup.fullRedraw();
+  };
+  auto press = [](int key) { screenSelectionPopup.onInput(1, key, 1); };
+  open();
+  std::string menu;
+  for (const auto& row : mockGfxCells) menu.append(row, 40);
+  CHECK(menu.find("Unassigned") != std::string::npos);
+  CHECK(menu.find("Track 2") != std::string::npos);
+  CHECK(menu.find("03 Long Bass") != std::string::npos);
+  CHECK(menu.find("Track 3") == std::string::npos);
+  press(keyOpt);
+  CHECK(currentScreen == &screenMidiCC);
+  screenMidiCC.setup(-1);
+  CHECK(data->cursorRow == 63);
+  CHECK(data->cursorCol == 3);
+  CHECK(data->topRow == 55);
+  CHECK(projectModified == 0);
+
+  open();
+  press(keyDown); // Song
+  press(keyRight);
+  press(keyEdit);
+  CHECK(currentScreen == &screenMidiCC);
+  CHECK(mapping.destination == midiCCDestinationSongPlayStop);
+  CHECK(projectModified == 1);
+  screenMidiCC.setup(-1);
+  screenMidiCC.onInput(1, keyEdit | keyRight, 0);
+  screenMidiCC.onInput(0, 0, 0);
+  CHECK(currentScreen == &screenMidiCC); // Cycling does not also open the menu.
+  CHECK(mapping.destination == midiCCDestinationTrackMute);
+  CHECK(mapping.instrument == 0);
+  screenMidiCC.onInput(1, keyEdit | keyLeft, 0);
+  CHECK(mapping.destination == midiCCDestinationSongPlayStop);
+
+  open();
+  press(keyDown); // Track 1
+  press(keyDown); // Track 2
+  press(keyRight);
+  press(keyDown); // Solo
+  press(keyEdit);
+  CHECK(mapping.destination == midiCCDestinationTrackSolo);
+  CHECK(mapping.instrument == 1);
+  screenMidiCC.setup(-1);
+  mapping.enabled = 0;
+  data->drawField(3, 63, CellState::normal);
+  CHECK(std::string(mockGfxCells[10] + 14, 13) == "Track 2: Solo");
+
+  open();
+  press(keyDown); // Instrument 03
+  press(keyRight);
+  press(keyEdit); // Volume
+  CHECK(mapping.instrument == 3);
+  CHECK(mapping.destination == 1);
+  data->drawField(3, 63, CellState::normal);
+  CHECK(std::string(mockGfxCells[10] + 14, 26).find(": Volume") != std::string::npos);
+  CHECK(mockTextRight < 40);
+  data->drawCursor(3, 63);
+  CHECK(std::string(screenGetActiveMessage()).find("Long Bass Name: Volume") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI song play/stop toggles on presses and ignores button release") {
+  MidiButtonInput button;
+  projectInitAY(&chipnomadState->project);
+  chipnomadInitChips(chipnomadState, 48000, nullptr);
+  auto tick = [&] {
+    appOnEvent({MainLoopEvent::tick});
+    float audio[2048];
+    chipnomadRender(chipnomadState, audio, 1024);
+  };
+  *pSongRow = *pSongTrack = 0;
+  chipnomadState->project.song[0][0] = 0;
+  chipnomadState->project.chains[0].rows[0].phrase = 0;
+  tick(); // Clear any mapping state left by a previous app instance.
+  chipnomadState->project.midiCCMappings[0] = {1, 0, 41, 0, midiCCDestinationSongPlayStop};
+  REQUIRE(chipnomadQueueProjectRefresh(chipnomadState));
+  tick(); // Configuring a mapping must not start playback.
+  REQUIRE_FALSE(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+
+  SUBCASE("held presses toggle once and release leaves playback unchanged") {
+    button.values = {127};
+    tick();
+    CHECK(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+    button.values = {127}; // A repeated high value is not another press.
+    tick();
+    CHECK(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+    button.values = {0};
+    tick();
+    CHECK(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+    button.values = {127};
+    tick();
+    CHECK_FALSE(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+    button.values = {0};
+    tick();
+    CHECK_FALSE(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+  }
+  SUBCASE("a quick press and release between UI ticks is not lost") {
+    button.values = {127, 0};
+    tick();
+    CHECK(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+    button.values = {127, 0};
+    tick();
+    CHECK_FALSE(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+  }
+  SUBCASE("two complete presses between UI ticks leave transport unchanged") {
+    button.values = {127, 0, 127, 0};
+    tick();
+    CHECK_FALSE(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+  }
+  SUBCASE("MIDI Learn does not trigger playback from the learning press") {
+    chipnomadState->project.midiCCMappings[0].enabled = 0;
+    button.values = {127};
+    tick();
+    chipnomadState->project.midiCCMappings[0].enabled = 1;
+    tick();
+    button.values = {0};
+    tick();
+    CHECK_FALSE(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+    button.values = {127};
+    tick();
+    CHECK(chipnomadGetPlaybackStatus(chipnomadState)->isPlaying);
+  }
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI mute and solo toggle on presses while track volume stays continuous") {
+  MidiButtonInput button;
+  struct RestoreAudioManager {
+    AudioManager saved = audioManager;
+    ~RestoreAudioManager() { audioManager = saved; }
+  } restore;
+  static int muteCalls, soloCalls;
+  muteCalls = soloCalls = 0;
+  audioManager.toggleTrackMute = [](int track) { CHECK(track == 2); ++muteCalls; };
+  audioManager.toggleTrackSolo = [](int track) { CHECK(track == 2); ++soloCalls; };
+  auto tick = [&] { appOnEvent({MainLoopEvent::tick}); };
+  tick();
+  auto& mapping = chipnomadState->project.midiCCMappings[63];
+  for (int destination : {midiCCDestinationTrackMute, midiCCDestinationTrackSolo}) {
+    CAPTURE(destination);
+    mapping = {1, 0, 41, 2, (uint8_t)destination};
+    tick();
+    int& calls = destination == midiCCDestinationTrackMute ? muteCalls : soloCalls;
+    for (int press = 1; press <= 2; ++press) {
+      button.values = {127};
+      tick();
+      CHECK(calls == press);
+      button.values = {127, 0}; // Repeated high value and release do not toggle.
+      tick();
+      CHECK(calls == press);
+    }
+    button.values = {127, 0}; // A whole tap between UI ticks still toggles.
+    tick();
+    CHECK(calls == 3);
+  }
+  mapping.destination = midiCCDestinationTrackVolume;
+  tick();
+  button.values = {127};
+  tick();
+  CHECK(chipnomadState->project.trackVolume[2] == 100);
+  button.values = {0};
+  tick();
+  CHECK(chipnomadState->project.trackVolume[2] == 0);
+  CHECK(muteCalls == 3);
+  CHECK(soloCalls == 3);
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI CC motion records compatible FX on playing destination tracks") {
+  MidiButtonInput button;
+  auto& project = chipnomadState->project;
+  projectInitAY(&project);
+  project.tracksCount = 2;
+  for (auto& row : project.song) for (auto& cell : row) cell = EMPTY_VALUE_16;
+  getInstrumentFunctions(InstrumentType::Braids).init(&project.instruments[0]);
+  getInstrumentFunctions(InstrumentType::Braids).init(&project.instruments[1]);
+  for (int track = 0; track < 2; ++track) {
+    project.song[0][track] = track;
+    project.chains[track].rows[0].phrase = track;
+    project.patterns[track].length = 1;
+    project.patterns[track].bars[0].phrase = track;
+    project.phrases[track].rows[0].instrument = track;
+    project.phrases[track].rows[0].note = 48;
+  }
+  SUBCASE("classic") { project.viewMode = ViewMode::classic; }
+  SUBCASE("simplified") { project.viewMode = ViewMode::simplified; }
+  auto& mapping = project.midiCCMappings[0];
+  mapping = {1, 0, 41, 0, 3}; // Braids timbre
+  chipnomadInitChips(chipnomadState, 48000, nullptr);
+  playbackInit(&chipnomadState->playbackState, &chipnomadState->audioProject);
+  appOnEvent({MainLoopEvent::tick}); // Arm the mapping without replaying stale CC.
+  REQUIRE(chipnomadQueuePlaybackStartSong(chipnomadState, 0, 0, 1));
+  float audio[2000]{};
+  chipnomadRender(chipnomadState, audio, 1000);
+  REQUIRE(chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].note.instrument == 0);
+  REQUIRE(chipnomadGetPlaybackStatus(chipnomadState)->tracks[1].note.instrument == 1);
+  auto send = [&](uint8_t value) {
+    button.values = {value};
+    appOnEvent({MainLoopEvent::tick});
+  };
+  auto& row = project.phrases[0].rows[0];
+  send(32);
+  CHECK(row.fx[2].command == FX_ID_EMPTY);
+  motion(keyMotionRecord, true);
+  send(64);
+  CHECK(row.fx[2].command == fxBTM);
+  CHECK(row.fx[2].value == 128);
+  CHECK(project.phrases[1].rows[0].fx[2].command == FX_ID_EMPTY);
+  send(127);
+  CHECK(row.fx[2].value == 254); // 32767 native maximum is quantized to 8 bits.
+  motion(keyMotionErase, true);
+  send(0);
+  CHECK(row.fx[2].value == 254);
+  motion(keyMotionErase, false);
+  motion(keyMotionRecord, false);
+  send(64);
+  CHECK(row.fx[2].value == 254);
+
+  mapping = {1, 0, 41, 1, midiCCDestinationTrackReverbSend};
+  appOnEvent({MainLoopEvent::tick});
+  motion(keyMotionRecord, true);
+  send(64);
+  CHECK(project.phrases[1].rows[0].fx[2].command == fxRSN);
+  CHECK(project.phrases[1].rows[0].fx[2].value * 100 / 255 == project.trackReverbSend[1]);
+  motion(keyMotionRecord, false);
+
+  mapping = {1, 0, 41, 0, midiCCDestinationAttack};
+  appOnEvent({MainLoopEvent::tick});
+  motion(keyMotionRecord, true);
+  send(127);
+  CHECK(row.fx[1].command == fxEAT);
+  CHECK(row.fx[1].value == 255);
+  motion(keyMotionRecord, false);
+
+  mapping.destination = 5; // Braids filter cutoff
+  appOnEvent({MainLoopEvent::tick});
+  motion(keyMotionRecord, true);
+  send(0);
+  CHECK(row.fx[0].command == fxBCF);
+  CHECK(row.fx[0].value == 0);
+  send(127);
+  CHECK(row.fx[0].value == 255);
+  motion(keyMotionRecord, false);
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI CC erase follows playing rows without controller movement") {
+  auto& project = chipnomadState->project;
+  projectInitAY(&project);
+  project.tickRate = 48;
+  project.tracksCount = 2;
+  getInstrumentFunctions(InstrumentType::Braids).init(&project.instruments[0]);
+  getInstrumentFunctions(InstrumentType::Braids).init(&project.instruments[1]);
+  for (int track = 0; track < 2; ++track) {
+    project.song[0][track] = track;
+    project.chains[track].rows[0].phrase = track;
+    auto& row = project.phrases[track].rows[0];
+    row.note = 48; row.instrument = track; row.volume = 90;
+    row.fx[0] = {fxBTM, 80};
+    row.fx[1] = {fxDEL, 2};
+    row.fx[2] = {fxRSN, 100};
+  }
+  project.midiCCMappings[0] = {1, 0, 41, 0, 3};
+  project.midiCCMappings[1] = {1, 0, 42, 1, midiCCDestinationTrackReverbSend};
+  project.midiCCMappings[2] = {0, 0, 43, 1, 3};
+  chipnomadInitChips(chipnomadState, 48000, nullptr);
+  playbackInit(&chipnomadState->playbackState, &chipnomadState->audioProject);
+  REQUIRE(chipnomadQueuePlaybackStartSong(chipnomadState, 0, 0, 1));
+  float audio[2000]{};
+  chipnomadRender(chipnomadState, audio, 1000);
+  motion(keyMotionErase, true);
+  for (int i = 0; i < 3; ++i) chipnomadRender(chipnomadState, audio, 1000);
+  appOnEvent({MainLoopEvent::tick});
+  CHECK(project.phrases[0].rows[0].fx[0].command == FX_ID_EMPTY);
+  CHECK(project.phrases[0].rows[0].fx[2].command == fxRSN);
+  CHECK(project.phrases[1].rows[0].fx[0].command == fxBTM);
+  CHECK(project.phrases[1].rows[0].fx[2].command == FX_ID_EMPTY);
+  for (int track = 0; track < 2; ++track) {
+    CHECK(project.phrases[track].rows[0].note == 48);
+    CHECK(project.phrases[track].rows[0].fx[1].command == fxDEL);
+  }
+  motion(keyMotionErase, false);
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "live MIDI note and held-note replacement undo and redo together") {
+  MidiNoteInput midi;
+  auto savedPhraseInstrument = mockPhraseMidiInstrument;
+  mockPhraseMidiInstrument = 0;
+  auto& project = chipnomadState->project;
+  projectInitAY(&project);
+  project.tickRate = 48;
+  project.tracksCount = 1;
+  project.instruments[0].type = InstrumentType::AY1;
+  project.song[0][0] = 0;
+  project.chains[0].rows[0].phrase = 0;
+  for (int row = 0; row < 16; ++row) {
+    project.phrases[0].rows[row].note = 40 + row;
+    project.phrases[0].rows[row].instrument = 0;
+    project.phrases[0].rows[row].volume = 80;
+    project.phrases[0].rows[row].fx[0] = {fxPAN, 90};
+  }
+  const Phrase before = project.phrases[0];
+  chipnomadInitChips(chipnomadState, 48000, nullptr);
+  playbackInit(&chipnomadState->playbackState, &chipnomadState->audioProject);
+  REQUIRE(chipnomadQueuePlaybackStartSong(chipnomadState, 0, 0, 1));
+  float audio[2000]{};
+  auto render = [&] { chipnomadRender(chipnomadState, audio, 1000); midi.now += 20833; };
+  render();
+  currentScreen = &screenPhrase;
+  *pSongTrack = 0;
+  editHistoryClear();
+  motion(keyMotionRecord, true);
+  midi.events.push_back({midi.now, 0x90, 15, 60, 100});
+  appOnEvent({MainLoopEvent::tick});
+  render();
+  appOnEvent({MainLoopEvent::tick});
+  REQUIRE(project.phrases[0].rows[0].note == 48);
+  bool intervened = false;
+  SUBCASE("no intervening edit") {}
+  SUBCASE("intervening edit is preserved") {
+    EditHistoryScope edit("later phrase edit");
+    REQUIRE(editHistoryCapture(EditObject::phrase, 0));
+    project.phrases[0].rows[1].note = 77;
+    intervened = true;
+  }
+  while (chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].phraseRow < 2) render();
+  const int releaseRow = chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].phraseRow;
+  midi.events.push_back({midi.now, 0x80, 15, 60, 0});
+  appOnEvent({MainLoopEvent::tick});
+  render();
+  appOnEvent({MainLoopEvent::tick});
+  motion(keyMotionRecord, false);
+  if (intervened) {
+    CHECK(project.phrases[0].rows[1].note == 77);
+    CHECK(project.phrases[0].rows[releaseRow].note == before.rows[releaseRow].note);
+    REQUIRE(editHistoryUndo());
+    CHECK(project.phrases[0].rows[1].note == before.rows[1].note);
+    REQUIRE(editHistoryUndo());
+    CHECK(std::memcmp(&before, &project.phrases[0], sizeof(Phrase)) == 0);
+    mockPhraseMidiInstrument = savedPhraseInstrument;
+    return;
+  }
+  CHECK(project.phrases[0].rows[1].note == EMPTY_VALUE_8);
+  CHECK(project.phrases[0].rows[releaseRow].note == NOTE_OFF);
+  const Phrase recorded = project.phrases[0];
+  REQUIRE(editHistoryUndo());
+  CHECK(std::memcmp(&before, &project.phrases[0], sizeof(Phrase)) == 0);
+  REQUIRE(editHistoryRedo());
+  CHECK(std::memcmp(&recorded, &project.phrases[0], sizeof(Phrase)) == 0);
+  mockPhraseMidiInstrument = savedPhraseInstrument;
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "a refused free MIDI note never erases later rows") {
+  MidiNoteInput midi;
+  auto savedPhraseInstrument = mockPhraseMidiInstrument;
+  mockPhraseMidiInstrument = 0;
+  auto& project = chipnomadState->project;
+  projectInitAY(&project);
+  project.tickRate = 48;
+  project.tracksCount = 1;
+  project.instruments[0].type = InstrumentType::AY1;
+  project.song[0][0] = 0;
+  project.chains[0].rows[0].phrase = 0;
+  for (int row = 0; row < 16; ++row) {
+    project.phrases[0].rows[row].note = 40 + row;
+    project.phrases[0].rows[row].instrument = 0;
+  }
+  auto& first = project.phrases[0].rows[0];
+  first.fx[0] = {fxPAN, 80}; first.fx[1] = {fxPIT, 1}; first.fx[2] = {fxVOL, 1};
+  const Phrase before = project.phrases[0];
+  chipnomadInitChips(chipnomadState, 48000, nullptr);
+  playbackInit(&chipnomadState->playbackState, &chipnomadState->audioProject);
+  REQUIRE(chipnomadQueuePlaybackStartSong(chipnomadState, 0, 0, 1));
+  float audio[2000]{};
+  auto render = [&] { chipnomadRender(chipnomadState, audio, 1000); midi.now += 20833; };
+  render(); render();
+  currentScreen = &screenPhrase;
+  *pSongTrack = 0;
+  editHistoryClear();
+  appSettings.midiRecordMode = MidiRecordMode::free;
+  motion(keyMotionRecord, true);
+  midi.events.push_back({midi.now, 0x90, 15, 60, 100});
+  appOnEvent({MainLoopEvent::tick}); render(); appOnEvent({MainLoopEvent::tick});
+  CHECK(std::memcmp(&before, &project.phrases[0], sizeof(Phrase)) == 0);
+  while (chipnomadGetPlaybackStatus(chipnomadState)->tracks[0].phraseRow < 2) render();
+  midi.events.push_back({midi.now, 0x80, 15, 60, 0});
+  appOnEvent({MainLoopEvent::tick}); render(); appOnEvent({MainLoopEvent::tick});
+  motion(keyMotionRecord, false);
+  CHECK(std::memcmp(&before, &project.phrases[0], sizeof(Phrase)) == 0);
+  mockPhraseMidiInstrument = savedPhraseInstrument;
+}
+
+TEST_CASE_FIXTURE(StickLiveFixture, "MIDI CC recording preserves full rows and reports unsupported destinations") {
+  MidiButtonInput button;
+  auto& project = chipnomadState->project;
+  projectInitAY(&project);
+  getInstrumentFunctions(InstrumentType::Braids).init(&project.instruments[0]);
+  project.song[0][0] = 0;
+  project.chains[0].rows[0].phrase = 0;
+  auto& row = project.phrases[0].rows[0];
+  row.note = 48;
+  row.instrument = 0;
+  row.fx[0] = {fxARP, 1};
+  row.fx[1] = {fxDEL, 0};
+  row.fx[2] = {fxBCL, 3};
+  auto& mapping = project.midiCCMappings[0];
+  mapping = {1, 0, 41, 0, 3};
+  chipnomadInitChips(chipnomadState, 48000, nullptr);
+  playbackInit(&chipnomadState->playbackState, &chipnomadState->audioProject);
+  appOnEvent({MainLoopEvent::tick});
+  REQUIRE(chipnomadQueuePlaybackStartSong(chipnomadState, 0, 0, 1));
+  float audio[2000]{};
+  chipnomadRender(chipnomadState, audio, 1000);
+  motion(keyMotionRecord, true);
+  button.values = {64};
+  appOnEvent({MainLoopEvent::tick});
+  CHECK(chipnomadGetMotionRecordOverflow());
+  CHECK(row.fx[0].command == fxARP);
+  CHECK(row.fx[1].command == fxDEL);
+  CHECK(row.fx[2].command == fxBCL);
+  row.fx[2] = {FX_ID_EMPTY, 0};
+  button.values = {64};
+  appOnEvent({MainLoopEvent::tick});
+  CHECK(row.fx[2].command == fxBTM);
+  CHECK(row.fx[2].value == 128);
+  mapping.destination = 1; // Instrument volume has no absolute phrase FX.
+  appOnEvent({MainLoopEvent::tick});
+  button.values = {127};
+  appOnEvent({MainLoopEvent::tick});
+  CHECK(std::string(screenGetActiveMessage()).find("no corresponding recordable FX") != std::string::npos);
+  motion(keyMotionRecord, false);
+}
+
 TEST_CASE_FIXTURE(StickLiveFixture, "screenMidi shows device rows and links to channel mapping") {
   screenMidi.fullRedraw();
   REQUIRE(mockScreenData != nullptr);
-  CHECK(mockScreenData->rows == 7);
+  CHECK(mockScreenData->rows == 10);
   auto* screen = mockScreenData;
 
   screen->drawField(0, 0, CellState::focus);
@@ -884,14 +1737,14 @@ TEST_CASE_FIXTURE(StickLiveFixture, "Persistent waveform is opt-in and its Setti
   REQUIRE(mockScreenData != nullptr);
   auto* screen = mockScreenData;
   int modified = projectModified;
-  CHECK(screen->rows == 12);
-  screen->drawField(0, 2, CellState::focus);
-  CHECK(std::string(mockGfxCells[5] + 23, 3) == "OFF");
-  REQUIRE(screen->onEdit(0, 2, CellEditAction::tap) == 1);
+  CHECK(screen->rows == 13);
+  screen->drawField(0, 3, CellState::focus);
+  CHECK(std::string(mockGfxCells[6] + 23, 3) == "OFF");
+  REQUIRE(screen->onEdit(0, 3, CellEditAction::tap) == 1);
   CHECK(appSettings.persistentWaveform == 1);
   REQUIRE(settingsLoad() == 0);
   CHECK(appSettings.persistentWaveform == 1);
-  REQUIRE(screen->onEdit(0, 2, CellEditAction::tap) == 1);
+  REQUIRE(screen->onEdit(0, 3, CellEditAction::tap) == 1);
   REQUIRE(settingsLoad() == 0);
   CHECK(appSettings.persistentWaveform == 0);
   CHECK(projectModified == modified);
@@ -903,11 +1756,11 @@ TEST_CASE_FIXTURE(StickLiveFixture, "Personal visual settings coexist and surviv
   screenGraphicsSettings.fullRedraw();
   REQUIRE(mockScreenData != nullptr);
   auto* settings = mockScreenData;
-  REQUIRE(settings->onEdit(0, 2, CellEditAction::tap) == 1);
+  REQUIRE(settings->onEdit(0, 3, CellEditAction::tap) == 1);
   REQUIRE(settingsLoad() == 0);
   CHECK(appSettings.persistentWaveform == 1);
   CHECK(appSettings.trackVisuals[0].mode == TrackVisualMode::audio);
-  settings->onEdit(0, 3, CellEditAction::tap);
+  settings->onEdit(0, 4, CellEditAction::tap);
   CHECK(currentScreen == &screenTrackVisuals);
   CHECK_FALSE(mockQuitTriggered);
   appSettings.trackVisuals[1].mode = TrackVisualMode::audio;
@@ -923,17 +1776,19 @@ TEST_CASE("Settings touch targets follow optional Lucky rows") {
   CHECK(row == 6);
   CHECK(screenSettingsTouchCell(0, 18, &col, &row) == 1);
 #ifdef CHOOCHOO_EXPERIMENTAL_MOD_LUCKY
-  CHECK(row == 8);
+  CHECK(row == 9);
   for (int i = 0; i < 3; ++i) {
     CHECK(screenSettingsTouchCell(18 + i * 5, 17, &col, &row) == 1);
     CHECK(col == i);
-    CHECK(row == 7);
+    CHECK(row == 8);
   }
   CHECK(screenSettingsTouchCell(22, 17, &col, &row) == 0);
 #else
-  CHECK(row == 7);
+  CHECK(row == 8);
   CHECK(screenSettingsTouchCell(18, 17, &col, &row) == 0);
 #endif
+  CHECK(screenSettingsTouchCell(0, 14, &col, &row) == 1);
+  CHECK(row == 7);
   CHECK(screenSettingsTouchCell(0, 11, &col, &row) == 0);
 }
 

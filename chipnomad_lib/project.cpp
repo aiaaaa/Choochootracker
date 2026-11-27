@@ -18,11 +18,12 @@ FXName fxNamesSequencer[] = {
   {fxRET, "RET"}, {fxDEL, "DEL"}, {fxOFF, "OFF"}, {fxKIL, "KIL"}, {fxTIC, "TIC"},
   {fxTBL, "TBL"}, {fxTBX, "TBX"}, {fxTHO, "THO"}, {fxTXH, "TXH"}, {fxGRV, "GRV"},
   {fxGGR, "GGR"}, {fxHOP, "HOP"}, {fxSNG, "SNG"}, {fxPRO, "PRO"},
-  {fxMOD, "MOD"}, {fxRNN, "RNN"}, {fxSPD, "SPD"}, {fxSLE, "SLE"}, {fxPAN, "PAN"}
+  {fxMOD, "MOD"}, {fxRNN, "RNN"}, {fxSPD, "SPD"}, {fxSLE, "SLE"}, {fxPAN, "PAN"},
+  {fxREP, "REP"}, {fxRTO, "RTO"}, {fxNTH, "NTH"}, {fxBEG, "BEG"}, {fxEND, "END"}
 };
 int fxSequencerCount = sizeof(fxNamesSequencer) / sizeof(FXName);
 
-FXName fxNamesTrack[] = {{fxRSN, "RSN"}, {fxDSN, "DSN"}, {fxSCL, "SCL"}, {fxCRD, "CRD"}, {fxTPN, "TPN"}};
+FXName fxNamesTrack[] = {{fxRSN, "RSN"}, {fxDSN, "DSN"}, {fxSCL, "SCL"}, {fxCRD, "CRD"}, {fxTPN, "TPN"}, {fxEUC, "EUC"}};
 int fxTrackCount = sizeof(fxNamesTrack) / sizeof(FXName);
 
 FXName fxNamesEnvelope[] = {
@@ -36,7 +37,8 @@ FXName fxNamesModulation[] = {
   {fxM1A, "M1A"}, {fxM11, "M11"}, {fxM12, "M12"}, {fxM13, "M13"}, {fxM14, "M14"},
   {fxM2A, "M2A"}, {fxM21, "M21"}, {fxM22, "M22"}, {fxM23, "M23"}, {fxM24, "M24"},
   {fxM3A, "M3A"}, {fxM31, "M31"}, {fxM32, "M32"}, {fxM33, "M33"}, {fxM34, "M34"},
-  {fxM4A, "M4A"}, {fxM41, "M41"}, {fxM42, "M42"}, {fxM43, "M43"}, {fxM44, "M44"}
+  {fxM4A, "M4A"}, {fxM41, "M41"}, {fxM42, "M42"}, {fxM43, "M43"}, {fxM44, "M44"},
+  {fxMRT, "MRT"}, {fxMKL, "MKL"}
 };
 int fxModulationCount = sizeof(fxNamesModulation) / sizeof(FXName);
 
@@ -101,6 +103,8 @@ FXGroup fxGroups[] = {
   {"SoundFont FX", NULL, 0, 8, InstrumentType::SoundFont},
   {"Audio in FX", NULL, 0, 8, InstrumentType::AudioIn},
   {"Layer FX", NULL, 0, 8, InstrumentType::Layer},
+  {"DigiSophie FX", NULL, 0, 8, InstrumentType::DigiSophie},
+  {"Bass808 FX", NULL, 0, 8, InstrumentType::Bass808},
 };
 int fxGroupCount = sizeof(fxGroups) / sizeof(FXGroup);
 
@@ -156,8 +160,11 @@ void fillFXNames() {
     for (int i = 0; i < definition->fxCount; ++i) { names[i].fx = (FX)definition->fxList[i].fx; strcpy(names[i].name, definition->fxList[i].name); }
   }
 
-  for (int index = fxGroupCount - 4; index < fxGroupCount; ++index) {
+  for (int index = 0; index < fxGroupCount; ++index) {
     auto type = fxGroups[index].instType;
+    if (type != InstrumentType::Monk && type != InstrumentType::SoundFont &&
+        type != InstrumentType::AudioIn && type != InstrumentType::Layer &&
+        type != InstrumentType::Bass808 && type != InstrumentType::DigiSophie) continue;
     const auto* definition = getInstrumentDefinition(type);
     auto* names = instrumentGroupNames[(int)type];
     auto& group = fxGroups[index];
@@ -232,10 +239,13 @@ void projectInit(Project* p) {
   p->beadsReverbHighpassCutoffHz = 150;
   p->delayReturn = 100;
   p->delayReverbSend = 0;
-  p->delayTicks = 9;
+  p->delayTicks = 12;
   p->delayFeedback = 50;
   p->delayFilterCutoffHz = 12000;
   p->delayAlgorithm = 0;
+  p->echoDiffuse = 160;
+  p->echoAge = 64;
+  p->echoHighpassCutoffHz = 80;
   p->tapeDivision = 2;
   p->tapeHeads = 6;
   p->tapeTone = 160;
@@ -284,6 +294,19 @@ void projectInit(Project* p) {
   for (int c = 0; c < PROJECT_MAX_TABLES; c++) {
     tableClear(&p->tables[c]);
   }
+
+  // Clean patterns (simplified view) + reset the deferred conversion maps
+  for (int c = 0; c < PROJECT_MAX_PATTERNS; c++) {
+    patternClear(&p->patterns[c]);
+  }
+  for (int c = 0; c < PROJECT_MAX_CHAINS; c++) {
+    p->chainToPatternMap[c] = EMPTY_VALUE_16;
+  }
+  for (int c = 0; c < PROJECT_MAX_PATTERNS; c++) {
+    p->patternToChainMap[c] = EMPTY_VALUE_16;
+  }
+  p->viewMode = ViewMode::classic;
+  p->playheadMode = PlayheadMode::followPattern;
 }
 
 void projectFree(Project* p) {
@@ -356,6 +379,19 @@ int8_t wavetableIsEmpty(Project* project, int wavetable) {
   return 1;
 }
 
+// Is pattern empty? (all bars within length have empty phrases)
+int8_t patternIsEmpty(Project* project, int pattern) {
+  if (pattern < 0 || pattern >= PROJECT_MAX_PATTERNS) return 1;
+  Pattern* pat = &project->patterns[pattern];
+  int len = pat->length;
+  if (len < 1) len = 1;
+  if (len > PROJECT_MAX_PATTERN_LENGTH) len = PROJECT_MAX_PATTERN_LENGTH;
+  for (int b = 0; b < len; b++) {
+    if (pat->bars[b].phrase != EMPTY_VALUE_16) return 0;
+  }
+  return 1;
+}
+
 // Note name in phrase
 const char* noteName(Project* project, uint8_t note) {
   if (note == NOTE_OFF) {
@@ -405,6 +441,15 @@ void chainClear(Chain* chain) {
 void instrumentClear(Instrument* instrument) {
   getInstrumentFunctions(instrument->type).free(instrument);
   getInstrumentFunctions(InstrumentType::none).init(instrument);
+}
+
+// Clear a single pattern with proper initialization
+void patternClear(Pattern* pattern) {
+  pattern->length = PROJECT_DEFAULT_PATTERN_LENGTH;
+  for (int b = 0; b < PROJECT_MAX_PATTERN_LENGTH; b++) {
+    pattern->bars[b].phrase = EMPTY_VALUE_16;
+    pattern->bars[b].transpose = 0;
+  }
 }
 
 // Clear a single table with proper initialization

@@ -8,13 +8,16 @@
 #include <algorithm>
 
 char mockGfxCells[20][40];
+int mockGfxColors[20][40];
+static int foreground;
 int mockTextRight, mockTextBottom;
 int mockCursorX, mockCursorY, mockCursorWidth;
 int mockBitmapDrawCount, mockBitmapDrawRow;
+std::vector<uint8_t> mockScopePixels;
 
 int gfxSetup(int *screenWidth, int* screenHeight) { return 0; }
 void gfxCleanup(void) {}
-void gfxSetFgColor(int rgb) {}
+void gfxSetFgColor(int rgb) { foreground = rgb; }
 void gfxSetCursorColor(int rgb) {}
 void gfxSetCursorBrackets(int brackets) {}
 void gfxSetBgColor(int rgb) {}
@@ -23,6 +26,10 @@ void gfxClear(void) {
   mockTextRight = mockTextBottom = -1;
 }
 void gfxUpdateScreen(void) {}
+void gfxBackgroundSetBaseColor(int rgb) {}
+void gfxBackgroundSetSolid(void) {}
+int gfxBackgroundLoadBMP(const char*, int, int, int) { return 1; }
+void gfxBackgroundSetPixels(const uint32_t*, int, int) {}
 void gfxClearRect(int x, int y, int w, int h) {
   for (int row = y; row < y + h && row < 20; ++row)
     for (int col = x; col < x + w && col < 40; ++col)
@@ -37,7 +44,10 @@ void gfxPrint(int x, int y, const char* text) {
     mockTextBottom = std::max(mockTextBottom, y);
   }
   if (y < 0 || y >= 20) return;
-  for (; *text && x < 40; ++text, ++x) if (x >= 0) mockGfxCells[y][x] = *text;
+  for (; *text && x < 40; ++text, ++x) if (x >= 0) {
+    mockGfxCells[y][x] = *text;
+    mockGfxColors[y][x] = foreground;
+  }
 }
 void gfxPrintf(int x, int y, const char* format, ...) {
   char text[256];
@@ -60,6 +70,8 @@ void gfxBitmapFree(Bitmap* bitmap) { if (bitmap) { free(bitmap->data); free(bitm
 void gfxDrawBitmap(Bitmap* bitmap, int col, int row) {
   ++mockBitmapDrawCount;
   mockBitmapDrawRow = row;
+  if (col == 0 && row == 0 && bitmap->widthChars == 40 && bitmap->heightChars == 2)
+    mockScopePixels.assign(bitmap->data, bitmap->data + bitmap->widthPixels * bitmap->heightPixels);
 }
 int gfxGetCharWidth(void) { return 8; }
 int gfxGetCharHeight(void) { return 16; }

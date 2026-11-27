@@ -14,6 +14,7 @@ TEST_CASE("Audio in gates stereo with ADSR and filters both channels") {
   getInstrumentFunctions(InstrumentType::AudioIn).init(&instrument);
   auto& p = instrument.chip.audioIn;
   p.filterEnabled = 0;
+  p.attack = 0;
   p.release = 8;
   AudioInputVoice voice;
   voice.init(48000);
@@ -65,6 +66,77 @@ TEST_CASE("Audio in capture is stereo and independent from dry monitoring") {
   CHECK(recent[1] == doctest::Approx(-3008 / 32768.0f));
 }
 
+TEST_CASE("Audio in retrigger preserves a running stereo filter") {
+  for (int character = 1; character <= 6; ++character) {
+    CAPTURE(character);
+    Instrument instrument{};
+    getInstrumentFunctions(InstrumentType::AudioIn).init(&instrument);
+    auto& p = instrument.chip.audioIn;
+    p.filterEnabled = 1;
+    p.filterCharacter = character;
+    p.filterCutoffHz = 400;
+    p.filterResonance = 80;
+    AudioInputVoice reference, retriggered;
+    float input[512], expected[512], actual[512];
+    for (int i = 0; i < 256; ++i) { input[2 * i] = .25f; input[2 * i + 1] = -.125f; }
+    for (auto* voice : {&reference, &retriggered}) {
+      voice->init(48000);
+      voice->configure(p, 1);
+      voice->setInput(input, 256);
+      voice->noteOn();
+    }
+    for (int block = 0; block < 8; ++block) {
+      reference.render(expected, 256);
+      retriggered.render(actual, 256);
+    }
+    retriggered.noteOn();
+    reference.render(expected, 256);
+    retriggered.render(actual, 256);
+    float maxDifference = 0;
+    for (int i = 0; i < 512; ++i)
+      maxDifference = std::fmax(maxDifference, std::fabs(actual[i] - expected[i]));
+    CHECK(maxDifference < 1e-6f);
+  }
+}
+
+TEST_CASE("Audio in envelope settings shape notes and retriggers") {
+  Instrument instrument{};
+  getInstrumentFunctions(InstrumentType::AudioIn).init(&instrument);
+  auto& p = instrument.chip.audioIn;
+  p.filterEnabled = 0;
+  p.attack = 16;
+  p.decay = 16;
+  p.sustain = 64;
+  p.release = 16;
+  p.envelopeShape = 128;
+  AudioInputVoice voice;
+  float input[4096], output[4096];
+  for (float& sample : input) sample = .5f;
+  voice.init(48000);
+  voice.configure(p, 1);
+  voice.setInput(input, 2048);
+  voice.noteOn();
+  voice.render(output, 256);
+  CHECK(output[0] == 0);
+  CHECK(output[510] > 0);
+  CHECK(output[510] < .25f);
+  voice.render(output, 2048);
+  CHECK(output[4094] == doctest::Approx(.5f * 64 / 255));
+
+  p.sustain = 128;
+  voice.configure(p, 1);
+  const float before = voice.envelopeLevel();
+  voice.noteOn();
+  voice.render(output, 2048);
+  CHECK(output[0] == doctest::Approx(.5f * before));
+  CHECK(output[4094] == doctest::Approx(.5f * 128 / 255));
+  voice.noteOff();
+  voice.render(output, 2048);
+  CHECK(output[0] > 0);
+  CHECK(output[4094] == 0);
+  CHECK_FALSE(voice.active());
+}
+
 TEST_CASE("Audio in preset preserves post settings and utility category") {
   auto saved = std::make_unique<Project>(), loaded = std::make_unique<Project>();
   fillFXNames(); projectInit(saved.get()); projectInit(loaded.get());
@@ -96,6 +168,7 @@ TEST_CASE("Audio in engine follows notes, chunk offsets, inserts and offline sil
     calculateLinearPitchTable12TET(&p);
     getInstrumentFunctions(InstrumentType::AudioIn).init(&p.instruments[0]);
     p.instruments[0].chip.audioIn.filterEnabled = 0;
+    p.instruments[0].chip.audioIn.attack = 0;
     p.instruments[0].volume = 255; p.trackVolume[0] = 100;
     p.trackReverbSend[0] = p.trackDelaySend[0] = 0;
     p.reverbReturn = p.delayReturn = 0;
@@ -202,10 +275,50 @@ TEST_CASE("Audio Input reroutes internal tracks without inserts away from the mi
   double firstEnergy = 0;
   for (float sample : first) firstEnergy += std::fabs(sample);
   CHECK(firstEnergy == doctest::Approx(0.0));
-  REQUIRE(chipnomadRender(state.get(), second, 128, input) == 128);
+  for (int i = 0; i < 4; ++i)
+    REQUIRE(chipnomadRender(state.get(), second, 128, input) == 128);
   double secondEnergy = 0;
   for (float sample : second) secondEnergy += std::fabs(sample);
   CHECK(secondEnergy > 0);
+}
+
+TEST_CASE("Audio in internal routing keeps audio continuous across varying render chunks") {
+  auto state = std::unique_ptr<ChipNomadState, decltype(&chipnomadDestroy)>(chipnomadCreate(), chipnomadDestroy);
+  auto& p = state->project;
+  p.chipsCount = 0; p.tracksCount = 2; p.tickRate = 50; p.linearPitch = 1;
+  calculateLinearPitchTable12TET(&p);
+  for (int i = 0; i < 2; ++i) {
+    getInstrumentFunctions(InstrumentType::AudioIn).init(&p.instruments[i]);
+    p.instruments[i].chip.audioIn.filterEnabled = 0;
+    p.instruments[i].chip.audioIn.attack = 0;
+    p.instruments[i].volume = 255;
+    p.trackVolume[i] = 100;
+    p.trackReverbSend[i] = p.trackDelaySend[i] = 0;
+  }
+  p.instruments[1].audioInputSource = InstrumentAudioInputSource::track1;
+  p.reverbReturn = p.delayReturn = 0;
+  chipnomadInitChips(state.get(), 48000, nullptr);
+  REQUIRE(chipnomadReserveRenderBuffers(state.get(), 512) == 0);
+  REQUIRE(chipnomadQueuePlaybackPreviewNote(state.get(), 0, 45, 0));
+  REQUIRE(chipnomadQueuePlaybackPreviewNote(state.get(), 1, 45, 1));
+  float input[1024], output[1024];
+  const int sizes[] = {512, 127, 339, 64, 512, 91};
+  int position = 0;
+  for (int block = 0; block < 32; ++block) {
+    const int frames = sizes[block % 6];
+    for (int i = 0; i < frames; ++i) {
+      input[2 * i] = .25f + .1f * std::sin((position + i) * .013f);
+      input[2 * i + 1] = -.5f * input[2 * i];
+    }
+    REQUIRE(chipnomadRender(state.get(), output, frames, input) == frames);
+    for (int i = 0; i < frames; ++i) {
+      if (position + i < AUDIO_INPUT_ROUTE_DELAY_FRAMES) continue;
+      const float expected = .25f + .1f * std::sin((position + i - AUDIO_INPUT_ROUTE_DELAY_FRAMES) * .013f);
+      CHECK(output[2 * i] == doctest::Approx(expected).epsilon(.0001));
+      CHECK(output[2 * i + 1] == doctest::Approx(-.5f * expected).epsilon(.0001));
+    }
+    position += frames;
+  }
 }
 
 TEST_CASE("sampler track input captures Audio Input after its inserts") {

@@ -19,6 +19,7 @@
 #include "user_presets.h"
 #include "user_preset_browser.h"
 #include "audio_manager.h"
+#include "edit_history.h"
 #include "synth/instrument_eq.h"
 #include "screen_audio_input.h"
 #include "audio_input_manager.h"
@@ -73,10 +74,11 @@ static SelectionItem instrumentTypeSynth[] = {
   {NULL, (int)InstrumentType::Plaits, NULL, 0},
   {NULL, (int)InstrumentType::PlaitsAlt, NULL, 0},
   {NULL, (int)InstrumentType::MME, NULL, 0},
-  {NULL, (int)InstrumentType::Monk, NULL, 0},
+  {"Fatty", (int)InstrumentType::Bass808, NULL, 0},
 };
 static SelectionItem instrumentTypeDrums[] = {
   {NULL, (int)InstrumentType::DrumSynth, NULL, 0},
+  {NULL, (int)InstrumentType::DigiSophie, NULL, 0},
   {NULL, (int)InstrumentType::Sintered, NULL, 0},
 };
 static SelectionItem instrumentTypeSample[] = {
@@ -101,7 +103,7 @@ static SelectionItem instrumentTypeUtility[] = {
 };
 static const SelectionItem instrumentTypeCategories[] = {
   {"CHIP", -1, instrumentTypeChip, 7},
-  {"DRUMS", -1, instrumentTypeDrums, 2},
+  {"DRUMS", -1, instrumentTypeDrums, sizeof(instrumentTypeDrums) / sizeof(instrumentTypeDrums[0])},
   {"SAMPLE", -1, instrumentTypeSample, 4},
   {"SYNTH", -1, instrumentTypeSynth, sizeof(instrumentTypeSynth) / sizeof(instrumentTypeSynth[0])},
   {"UTILITY", -1, instrumentTypeUtility, 3},
@@ -262,12 +264,14 @@ static bool instrumentReferencedByLayer(int slot) {
 }
 
 static void setInstrumentType(InstrumentType newType) {
+  EditHistoryScope history("Instrument engine");
   Instrument* instrument = &chipnomadState->project.instruments[cInstrument];
   InstrumentType oldType = instrument->type;
   if (oldType == newType) {
     screenSetup(&screenInstrument, cInstrument);
     return;
   }
+  if (!editHistoryCaptureInstrument(cInstrument)) return;
   const bool liveSwitch = chipnomadState->sampleRate > 0 &&
     !instrumentReferencedByLayer(cInstrument) &&
     chipnomadCanSwitchInstrumentLive(oldType) &&
@@ -278,9 +282,14 @@ static void setInstrumentType(InstrumentType newType) {
   int preserveEnvelope = oldPost && (oldPost->attack || oldPost->decay || oldPost->sustain || oldPost->release);
   if (preserveEnvelope) savedEnvelope = *oldPost;
   const uint8_t savedEQ = instrument->eq;
+  const Instrument previous = *instrument;
+  if (!liveSwitch) audioManager.pause();
   getInstrumentFunctions(oldType).free(instrument);
   instrument->type = newType;
   getInstrumentFunctions(newType).init(instrument);
+  const int adjustedModulations = instrumentTransferModulations(&previous, instrument);
+  if (adjustedModulations)
+    screenMessage(MESSAGE_TIME, "%d modulation target(s) adjusted", adjustedModulations);
   // The EQ stays when trying another sound source; clearing the type resets it.
   if (newType != InstrumentType::none) instrument->eq = savedEQ;
   if (preserveEnvelope && !isSimpleChip(newType)) {
@@ -291,8 +300,10 @@ static void setInstrumentType(InstrumentType newType) {
       post->envelopeShape = savedEnvelope.envelopeShape;
     }
   }
-  if (!liveSwitch && audioManager.reinitializeChips)
-    audioManager.reinitializeChips();
+  if (!liveSwitch) {
+    if (audioManager.reinitializeChips) audioManager.reinitializeChips();
+    audioManager.resume();
+  }
   ScreenData* screen = instrumentScreen();
   screen->cursorRow = screen->cursorCol = screen->topRow = 0;
   projectModified = 1;
@@ -449,13 +460,15 @@ static const char* layerChildLabel(const Instrument& child) {
     return modelCatalogName(child.type, child.chip.braids.model);
   if (child.type == InstrumentType::Plaits || child.type == InstrumentType::PlaitsAlt)
     return modelCatalogName(child.type, child.chip.plaits.engine);
+  if (child.type == InstrumentType::DigiSophie)
+    return digiSophieModelName((int)child.chip.drumSynth.engine);
   if (child.type == InstrumentType::DrumSynth) {
     static const char* names[] = {"Bogie/Kick", "Bogie/Snare", "Bogie/Hat", "Bogie/Clap", "Bogie/Tom", "Bogie/Rim", "Bogie/FM", "Bogie/Noise", "Bogie/Cowbell", "Bogie/Cymbal", "Bogie/Shaker", "Bogie/Clave"};
     int model = (int)child.chip.drumSynth.engine;
     return names[model >= 0 && model < (int)DrumSynthEngine::totalCount ? model : 0];
   }
   if (child.type == InstrumentType::Sintered) {
-    static const char* names[] = {"Sintered/Knot", "Sintered/Shard", "Sintered/Burst", "Sintered/Comb", "Sintered/Logic", "Sintered/Melt", "Sintered/Squall"};
+    static const char* names[] = {"Sintered/Knot", "Sintered/Crease", "Sintered/Burst", "Sintered/Comb", "Sintered/Logic", "Sintered/Melt", "Sintered/Squall"};
     int model = (int)child.chip.sintered.model;
     return names[model >= 0 && model < (int)SinteredModel::totalCount ? model : 0];
   }
@@ -595,6 +608,7 @@ static ScreenData* instrumentScreen(void) {
     &screenInstrumentMonk,
     &screenInstrumentSoundFont,
     &screenInstrumentAudioIn, &screenInstrumentLayer,
+    &screenInstrumentBass808,
   };
   InstrumentScreenKind kind = getInstrumentDefinition(chipnomadState->project.instruments[cInstrument].type)->screen;
   ScreenData* data = screens[(int)kind];
@@ -609,7 +623,7 @@ static void init(void) {
   screenInstrumentNone.cursorRow = 0;
   screenInstrumentNone.cursorCol = 0;
   SelectionItem* groups[] = {instrumentTypeChip, instrumentTypeSample, instrumentTypeSynth, instrumentTypeDrums, instrumentTypeUtility};
-  const int counts[] = {7, 4, int(sizeof(instrumentTypeSynth) / sizeof(instrumentTypeSynth[0])), 2, 3};
+  const int counts[] = {7, 4, int(sizeof(instrumentTypeSynth) / sizeof(instrumentTypeSynth[0])), int(sizeof(instrumentTypeDrums) / sizeof(instrumentTypeDrums[0])), 3};
   for (int group = 0; group < 5; ++group)
     for (int item = 0; item < counts[group]; ++item)
       groups[group][item].label = getInstrumentDefinition((InstrumentType)groups[group][item].value)->uiName;
@@ -694,8 +708,10 @@ static bool liveCell(int control, int* col, int* row) {
     case InstrumentType::Plaits:
     case InstrumentType::PlaitsAlt: pageCell = instrumentPlaitsLiveCell; break;
     case InstrumentType::MME: pageCell = instrumentMMELiveCell; break;
+    case InstrumentType::DigiSophie:
     case InstrumentType::DrumSynth: pageCell = instrumentDrumSynthLiveCell; break;
     case InstrumentType::Sintered: pageCell = instrumentSinteredLiveCell; break;
+    case InstrumentType::Bass808: pageCell = instrumentBass808LiveCell; break;
     case InstrumentType::AChChid: pageCell = instrumentAChChidLiveCell; break;
     case InstrumentType::Monk: pageCell = instrumentMonkLiveCell; break;
     default: break;
@@ -1092,6 +1108,7 @@ void instrumentCommonDrawLivePreview(void) {
   Instrument* instrument = &chipnomadState->project.instruments[cInstrument];
   InstrumentVoicePostSettings* post = voicePostSettings(instrument, instrument->type);
   if (post && instrument->type != InstrumentType::DrumSynth && instrument->type != InstrumentType::Sintered &&
+      (instrument->type != InstrumentType::Bass808 || instrument->chip.bass808.envelopeMode != 0) &&
       ((instrument->type != InstrumentType::Plaits &&
                 instrument->type != InstrumentType::PlaitsAlt) ||
                instrument->chip.plaits.envelopeMode != 0)) {
@@ -1124,6 +1141,8 @@ static int editEQBank(CellEditAction action, uint8_t* bank) {
 }
 
 int instrumentCommonOnEdit(int col, int row, enum CellEditAction action) {
+  EditHistoryScope history("Instrument edit");
+  if (!editHistoryCaptureModel(cInstrument)) return 1;
   int handled = 0;
   if (row == 0 && col == 0) {
     // Instrument type
@@ -1383,6 +1402,8 @@ static int inputScreenNavigation(int keys, int tapCount) {
 }
 
 static int onInput(int isKeyDown, int keys, int tapCount) {
+  EditHistoryScope history("Instrument model");
+  if (!editHistoryCaptureModel(cInstrument)) return 1;
   // Stop preview when keys are released
   if (keys == 0) {
     chipnomadQueuePlaybackStopPreview(chipnomadState, *pSongTrack);

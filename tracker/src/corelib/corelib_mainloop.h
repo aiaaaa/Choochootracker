@@ -18,6 +18,9 @@ enum class MainLoopEvent {
   // SDL_AUDIODEVICEREMOVED reached the platform loop. data.value is the
   // event's iscapture flag (1 = a capture device was removed/failed).
   audioDeviceRemoved,
+  // UI-thread MIDI polling between redraws; no animation or musical tick.
+  midiInput,
+  inputSourceReleased,
 };
 
 struct MainLoopEventData {
@@ -38,5 +41,8 @@ void mainLoopTriggerQuit(void);
 void mainLoopSetTargetFps(int fps);
 int mainLoopGetTargetFps(void);
 int mainLoopGetFrameTimeUs(void);
+#if defined(PORTMASTER_BUILD) || defined(TEST_PORTMASTER_INPUT)
+uint32_t mainLoopGetTicks(void);
+#endif
 
 #endif

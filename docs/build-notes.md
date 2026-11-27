@@ -2,6 +2,50 @@
 
 Run all commands from the repository root unless stated otherwise.
 
+## SNDStation (development only)
+
+From `tracker` on a Linux host with the PortMaster ARM64 cross-toolchain:
+
+```sh
+make -j4 SNDStation
+make -j4 SNDStation-package-dev
+```
+
+This isolated development build is written to
+`tracker/build/sndstation/choochootracker.aarch64`. It expects its executable
+under `usr/bin` and bundled `packaging/common` assets under
+`usr/share/choochootracker/common` relative to the same installation root.
+On launch it seeds missing assets into `$XDG_DATA_HOME/ChooChooTracker`, or
+`~/.local/share/ChooChooTracker` when `XDG_DATA_HOME` is unset, without
+overwriting existing files. Workspace or asset errors stop startup.
+
+The second command builds an experimental `arm64` `.deb` in the same directory.
+The build rotates portrait displays into landscape and provides local volume
+buttons for the Smart Pro's built-in codec. Mixer and animated-background
+performance still needs investigation on the console.
+
+For SNDStation rendering diagnostics, set `CCT_SNDSTATION_PROFILE=1` and
+capture stderr. Every five seconds it reports renderer type, frame rate,
+average draw and presentation time, and the maximum combined time.
+Set `SDL_RENDER_DRIVER=software` to compare the software renderer; it is an
+opt-in diagnostic and can be slower than the default GPU renderer. The package
+also provides a separate **ChooChooTracker (software test)** launcher. On the
+Smart Pro's 720x1280 display, its portrait rotation uses a CPU-optimized path.
+An existing user launcher manifest with the same ID overrides the package
+manifest and is not changed by the package.
+
+To prepare a signed local development APT repository, supply a GPG signing
+key explicitly and choose a destination that does not already exist:
+
+```sh
+REPO_KEY=<key-id> bash packaging/sndstation/repo-dev.sh \
+  build/sndstation/choochootracker-sndstation_<version>_arm64.deb \
+  build/sndstation/vendor-dev
+```
+
+This only writes local repository files. A public HTTPS URL, the public key,
+and SNDStation's vendor vetting are still required before distribution.
+
 ## Windows
 
 Use the Windows wrapper; it keeps MSYS2's home and temporary files inside
@@ -25,6 +69,77 @@ make -j4 choochooplayer
 
 Its self-contained package is written to `choochooplayer/build/windows/`.
 Run `launch-alf-dance.bat` there to preview the bundled `alf dance.cct` project.
+
+## macOS (experimental)
+
+The release is a universal **Apple Silicon + Intel** application targeting
+macOS 11.0 or later. CI validates startup on newer macOS; this is not a claim
+that every older version or physical audio/MIDI device has been tested.
+
+On a Mac with Xcode Command Line Tools installed, from `tracker`:
+
+```sh
+bash platforms/macos/check-sdl2.sh --download
+make -j4 macOS-deploy
+```
+
+The installer checks the pinned SHA-256 of the official SDL2 2.32.10 DMG and
+requires both architectures. It refuses to overwrite an existing framework;
+run without `--download` to validate one already installed.
+
+The result is `releases/ChooChooTracker-v<version>-macOS-universal.zip`.
+It contains `ChooChooTracker.app` and installation instructions. The bundle
+includes SDL2, all `packaging/common` assets, the manual and licenses. No
+Homebrew or external SDL installation is required on the user's Mac.
+
+The application uses `~/Library/Application Support/ChooChooTracker` for
+settings, autosave and writable assets. Before loading settings or fonts, a
+bundled build copies missing resources there and switches to that workspace.
+Existing files are never overwritten, including when restoring an interrupted
+initialization. The application bundle itself is not modified at runtime.
+Unbundled development executables retain their caller's asset directory.
+
+The bundle and framework have **ad-hoc signatures**, not Apple Developer
+signatures or notarization. Gatekeeper can still block downloaded packages:
+after trying to open a trusted package, authorize it in System Settings >
+Privacy & Security > Open Anyway. Do not disable Gatekeeper globally.
+
+`.github/workflows/macos.yml` builds on `macos-15` and validates the extracted
+ZIP natively on `macos-15` (arm64) and `macos-15-intel` (x86_64). Checks cover
+Mach-O architectures/minimum OS/dependencies, plist, signatures, resource
+completeness, non-destructive workspace initialization and bounded startup to
+the first rendered title frame with dummy SDL video/audio. Logs are retained as
+validation artifacts. Local macOS checks against a built/extracted bundle:
+
+```sh
+SDL2_FRAMEWORK_PARENT="$PWD/build/macos/ChooChooTracker.app/Contents/Frameworks" \
+  python3 -m unittest discover -s tests -p 'test_macos_*.py' -v
+python3 ../scripts/validate_macos.py build/macos/ChooChooTracker.app
+```
+
+PRs, `main`, `v*` tags and manual runs produce the `choochootracker-macos`
+Actions artifact. Only a published release or a manual run with `release_tag`
+attaches files to an existing GitHub release, after both native validations
+pass. Tags alone do not create or publish a release.
+
+To add macOS to the current release after the workflow has been pushed:
+
+```sh
+gh workflow run macos.yml --repo paiheulevrai/Choochootracker \
+  --ref main -f release_tag=v1.0.23-alpha
+```
+
+Choose a source ref whose `appVersion` matches the requested release tag.
+Manual backfills build that selected ref, not necessarily the old tag commit.
+Only the universal application ZIP is attached to the GitHub release.
+The `*-macOS-build-info.json` (source SHA, ref and Actions URL) and
+`*-macOS-SHA256SUMS.txt` remain in the internal Actions artifact for validation;
+they are not published as separate release downloads.
+
+Before removing experimental status, community testers must check Finder
+launch/Gatekeeper, Retina/resizing, keyboard/gamepad, real audio playback and
+recording (including microphone permission), MIDI on Intel
+and Apple Silicon. CI does not replace these hardware checks.
 
 ## Developer UI screenshots
 
@@ -163,8 +278,14 @@ extracted application with `./chipnomad.sh`.
 
 ## Web
 
+GitHub Actions (`.github/workflows/web.yml`) generates and commits the Web
+bundle after relevant source changes are pushed to `main`. Routine fixes,
+commits, and pushes do not require a local Web build or generated `web/dist/`
+changes. Build locally only when explicitly requested or needed to investigate
+a Web-specific build or runtime problem.
+
 Emscripten is installed locally at `.tmp/emsdk`; do not search for or install
-another copy. In PowerShell:
+another copy. For an optional local build, in PowerShell:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
@@ -210,6 +331,116 @@ uploading it:
 ```powershell
 & 'C:\Program Files\7-Zip\7z.exe' t releases\choochootracker.zip
 ```
+
+### PortMaster Library submission and weekly updates
+
+Both the release ZIP and Library submission carry the bundled assets in
+`choochootracker/data.tar.gz`. The launcher extracts to a temporary directory
+on the same filesystem, then moves only missing files into the port directory.
+Existing projects, samples, presets and other user edits are never replaced.
+The archive is removed only after success; errors stop launch and retain it for
+a retry. Legacy installations with extracted factory catalogs still launch.
+NextUI packaging is unchanged and continues to ship extracted assets.
+
+Run the focused packaging/launcher checks from the repository root:
+
+```sh
+python3 -m unittest discover -s tracker/tests -p 'test_portmaster_*.py'
+```
+
+The `PortMaster` GitHub Actions workflow produces the normal installable ZIP
+and a `choochootracker-portmaster-library` artifact. The latter contains
+`ports/choochootracker/`, `PR_BODY.md` and `provenance.json`. Metadata is moved
+to the Library source root; component/font notices are flattened without
+changing their contents or duplicating filename extensions. Preset source banks
+and conversion files are also placed under `sources/chip-banks/expansion`
+instead of being presented as license texts. The original `data.tar.gz` and
+all runtime assets and source material are retained.
+
+Publishing a GitHub release triggers preparation automatically. Its source
+is the release tag. The workflow replaces that release's versioned PortMaster
+ZIP and only its existing entry in `SHA256SUMS.txt`; other checksum lines are
+preserved. The release must already contain a valid checksum entry. If assets
+are still being uploaded when the workflow runs, it fails explicitly: rerun
+after publication is complete. PortMaster and Miyoo release-manifest writers
+share a concurrency group.
+
+To rebuild an existing release from a corrected source revision, dispatch the
+workflow on that branch with `release_tag` set explicitly, for example:
+
+```powershell
+gh workflow run portmaster.yml --ref main -f release_tag=v1.0.23-alpha
+```
+
+This deliberately replaces the public ZIP and its checksum without moving the
+tag. Back up both existing assets first, record the run/source SHA, and check
+the rebuilt package on hardware. Omitting `release_tag` only produces build
+artifacts on a manual branch run; it does not replace public release assets.
+
+Create a GitHub fork of `PortsMaster/PortMaster-New`, then use a partial,
+shallow sparse clone in a separate directory, not this source worktree:
+
+```powershell
+git clone --filter=blob:none --depth=1 --single-branch --no-checkout https://github.com/YOUR_USERNAME/PortMaster-New.git C:\path\PortMaster-New
+git -C C:\path\PortMaster-New sparse-checkout set --no-cone /AGENTS.md /SOURCE_SETUP.txt /ports/choochootracker/
+git -C C:\path\PortMaster-New switch -c add-choochootracker
+```
+
+Download a successful run's Library artifact and import it into that branch:
+
+```powershell
+gh run download RUN_ID --name choochootracker-portmaster-library --dir C:\path\library-artifact
+python scripts\prepare_portmaster_library.py import --prepared C:\path\library-artifact --repository C:\path\PortMaster-New
+git -C C:\path\PortMaster-New diff --stat
+git -C C:\path\PortMaster-New status --short
+```
+
+The importer replaces only a clean `ports/choochootracker/` tree. It refuses
+local or ignored changes there; it does not commit, push or open a PR. On
+updates, reuse the existing submission branch/PR and import the next release's
+artifact after reviewing its source and hardware results.
+
+For an already published ZIP, run `prepare` with `--archive`, `--checksums`,
+`--output` (an empty directory), `--tag`, `--source-sha` and `--run-url` to
+produce the same artifact locally. The ZIP must match its exact checksum entry.
+Python 3.8+ and Git are required; no third-party Python packages are needed.
+
+Review `PR_BODY.md` before submission. Its historical test reports are not
+automatic certification of new builds; check only the tests actually performed
+and personally confirm the authorship/AI-assistance declaration. The testing
+thread is private: do not invent a public link. No cross-repository token,
+automatic fork push or PR creation is configured.
+
+Focused checks, from the repository root with Python and Bash:
+
+```sh
+python3 -m unittest discover -s tracker/tests -p 'test_portmaster_*.py'
+```
+
+## NextUI Pak Store (TrimUI tg5040 / Anbernic H700)
+
+The NextUI package reuses the same ARM64 executable as PortMaster:
+
+```sh
+cd tracker
+make -j4 -f Makefile.portmaster NextUI-deploy \
+  COMMON_CFLAGS='-std=c++17 -Wall -g -Os -DTEST'
+```
+
+This writes `releases/ChooChooTracker.pak.zip`. Its files must be at the ZIP
+root; Pak Store extracts them into `Tools/tg5040/ChooChooTracker.pak` on
+TrimUI or `Tools/h700/ChooChooTracker.pak` on Anbernic RG XX devices such as
+the RG34XX.
+Keep the root `pak.json` version equal to the GitHub release tag and validate
+the archive before upload:
+
+```powershell
+& 'C:\Program Files\7-Zip\7z.exe' t releases\ChooChooTracker.pak.zip
+```
+
+For `v*` tags, the PortMaster workflow builds this archive and attaches it to
+the matching GitHub release automatically. Updating `src/version.cpp` without
+the same version in the root `pak.json` makes the packaging job fail.
 
 ## Android / Google Play
 
@@ -293,6 +524,36 @@ Android has two Gradle flavors, selected by the task name:
   launch it asks for a working folder and restarts after one is chosen. Until
   then it uses private app storage.
 
+### F-Droid source builds
+
+The proposed recipe is `fdroid/metadata/com.paiheulevrai.choochootracker.yml`.
+It builds the `direct` flavor from the pinned release tag and fetches SDL
+`release-2.32.10` and Git submodules from their upstream repositories.
+`scandelete` removes precompiled Web/other-platform binaries, Android SDL
+libraries and test archives only from F-Droid's disposable source checkout.
+F-Droid removes the Gradle wrapper automatically and uses its own Gradle.
+SDL is rebuilt for both ARM ABIs after the source scan.
+Do not delete those files from GitHub to satisfy the Android scanner.
+
+The narrowly scoped `scanignore` entries retain the factory ZIP collections
+(CNI preset parameters, catalogs and bundled source/license notices) and Mutable
+Instruments' raw wavetable data. They are data, not precompiled application code.
+Keep the per-source notices and provenance inside the packs; a new archive
+format or executable entry requires review rather than a broader exclusion.
+
+The personal branch excludes Ableton Link and Link Audio entirely, including
+SDKs, build dependencies, controls and runtime. Upstream F-Droid references
+do not authorize including those components in personal builds.
+
+The RFP bot scans the repository before applying this external recipe, so its
+raw binary warnings can remain visible. Validate with the recipe-aware F-Droid
+scanner/build before requesting inclusion. Gradle build-tool dependencies are
+not the APK's runtime dependencies. OpenCensus comes from AGP's internal Unified
+Test Platform `core` and `launcher` configurations, not
+`directReleaseRuntimeClasspath`; it is not included in the release APK.
+
+### Picked-folder I/O
+
 The picked folder has no filesystem path, so the native engine reaches it
 through `platforms/android/saf_storage.cpp`: `Makefile.android` links with
 `-Wl,--wrap` for `fopen`, `open`, `stat`, `opendir`, `rename`... and the wrappers
@@ -303,6 +564,15 @@ stay in the private workspace and show through as a read-only overlay: the
 picked folder wins when both have a path, writes always go to it. Add a libc
 call used by the engine to `SAF_WRAP` in `Makefile.android` and to
 `saf_storage.cpp` together.
+
+On Android, BMP backgrounds and title images open through application `fopen`, then use
+`SDL_RWFromFP` and `SDL_LoadBMP_RW`. Do not replace this with
+`SDL_LoadBMP(path)`: file opens inside the shared SDL library bypass the
+application's SAF wrappers and cannot resolve the virtual working folder.
+Other platforms retain SDL's normal path handling. The Windows offscreen
+harness compiles a separate graphics object with the Android BMP stream path;
+its `--bmp-stream-only` check intercepts `fopen` to exercise a virtual BMP
+path, normal paths and decode/open failures without changing the shipped app.
 
 The flavor only changes `src/<flavor>/` (the `direct_storage` bool read by
 `ChooChooTrackerActivity`). Install the signed
@@ -327,6 +597,21 @@ matching the application build's CRT math constants for the vendored SID core.
 If MSYS2 reports exit code 127 after `Built: build/tests/run_tests.exe`, run
 `build/tests/run_tests.exe` directly; the executable is the authoritative test
 result in that environment.
+
+The PortMaster SDL capture fallback has a separate Linux host check using SDL2
+development files and the GNU linker (from `tracker`):
+
+```sh
+g++ -std=c++17 -Wall -Wextra -DPORTMASTER_BUILD -Isrc/corelib \
+  $(pkg-config --cflags sdl2) tests/audio_input_sdl_check.cpp \
+  platforms/sdl2/corelib_audio.cpp \
+  -Wl,--wrap=SDL_GetAudioDeviceName,--wrap=SDL_GetCurrentAudioDriver,--wrap=SDL_OpenAudioDevice,--wrap=SDL_PauseAudioDevice,--wrap=SDL_CloseAudioDevice,--wrap=setenv,--wrap=unsetenv \
+  $(pkg-config --libs sdl2) -o build/tests/audio_input_sdl_check
+build/tests/audio_input_sdl_check
+```
+
+Create `build/tests` first if the main suite has not been built. This mocked
+check does not replace capture and playback validation on the handheld.
 
 ## Native chip instruments
 

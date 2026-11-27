@@ -2,6 +2,9 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <initializer_list>
+#include <algorithm>
+#include <climits>
 #include "playback_internal.h"
 #include "synth/sample_voice.h"
 
@@ -11,6 +14,77 @@
 //
 
 static int moveToNextPhraseRow(PlaybackState* state, int trackIdx);
+
+// ── Pattern-aware song cell access ───────────────────────────────────────────
+// Resolves a song cell (chain or pattern) into its phrase / transpose /
+// length, based on p->viewMode. The walker and reader use these so the rest
+// of the engine stays view-agnostic.
+//
+//   classic     → cell is chain index; chain has 16 rows
+//   simplified  → cell is pattern index; pattern has variable length (1..16)
+//
+// `chainRow` in PlaybackTrackState is reused as the bar index in simplified
+// mode — both are 0..15 and use the same groove-advance logic.
+
+uint16_t playbackResolvePhraseAt(Project* p, int songRow, int trackIdx, int chainRow) {
+  if (songRow < 0 || songRow >= PROJECT_MAX_LENGTH) return EMPTY_VALUE_16;
+  if (trackIdx < 0 || trackIdx >= PROJECT_MAX_TRACKS) return EMPTY_VALUE_16;
+  uint16_t cell = p->song[songRow][trackIdx];
+  if (cell == EMPTY_VALUE_16) return EMPTY_VALUE_16;
+
+  if (p->viewMode == ViewMode::simplified) {
+    if (cell >= PROJECT_MAX_PATTERNS) return EMPTY_VALUE_16;
+    Pattern* pat = &p->patterns[cell];
+    int len = pat->length;
+    if (len < 1) len = 1;
+    if (len > PROJECT_MAX_PATTERN_LENGTH) len = PROJECT_MAX_PATTERN_LENGTH;
+    if (chainRow < 0 || chainRow >= len) return EMPTY_VALUE_16;
+    return pat->bars[chainRow].phrase;
+  } else {
+    if (cell >= PROJECT_MAX_CHAINS) return EMPTY_VALUE_16;
+    if (chainRow < 0 || chainRow >= 16) return EMPTY_VALUE_16;
+    return p->chains[cell].rows[chainRow].phrase;
+  }
+}
+
+uint8_t playbackResolveTransposeAt(Project* p, int songRow, int trackIdx, int chainRow) {
+  if (songRow < 0 || songRow >= PROJECT_MAX_LENGTH) return 0;
+  if (trackIdx < 0 || trackIdx >= PROJECT_MAX_TRACKS) return 0;
+  uint16_t cell = p->song[songRow][trackIdx];
+  if (cell == EMPTY_VALUE_16) return 0;
+
+  if (p->viewMode == ViewMode::simplified) {
+    if (cell >= PROJECT_MAX_PATTERNS) return 0;
+    Pattern* pat = &p->patterns[cell];
+    int len = pat->length;
+    if (len < 1) len = 1;
+    if (len > PROJECT_MAX_PATTERN_LENGTH) len = PROJECT_MAX_PATTERN_LENGTH;
+    if (chainRow < 0 || chainRow >= len) return 0;
+    // Transpose is preserved as a hidden field (decision #1) — still applied
+    // at playback, just not editable in the simplified UI.
+    return pat->bars[chainRow].transpose;
+  } else {
+    if (cell >= PROJECT_MAX_CHAINS) return 0;
+    if (chainRow < 0 || chainRow >= 16) return 0;
+    return p->chains[cell].rows[chainRow].transpose;
+  }
+}
+
+int playbackResolveLengthAt(Project* p, int songRow, int trackIdx) {
+  if (songRow < 0 || songRow >= PROJECT_MAX_LENGTH) return 16;
+  if (trackIdx < 0 || trackIdx >= PROJECT_MAX_TRACKS) return 16;
+  uint16_t cell = p->song[songRow][trackIdx];
+  if (cell == EMPTY_VALUE_16) return 16;
+
+  if (p->viewMode == ViewMode::simplified) {
+    if (cell >= PROJECT_MAX_PATTERNS) return 16;
+    int len = p->patterns[cell].length;
+    if (len < 1) len = 1;
+    if (len > PROJECT_MAX_PATTERN_LENGTH) len = PROJECT_MAX_PATTERN_LENGTH;
+    return len;
+  }
+  return 16;  // classic chains are always 16 rows
+}
 
 static const uint8_t speedNumerator[17] = {
   1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 4, 8, 3, 5, 6, 7
@@ -45,6 +119,38 @@ static int phraseRowConditionsPass(PlaybackTrackState* track, PhraseRow* row, in
   return 1;
 }
 
+static bool nthLoopPasses(uint32_t loopCount, uint8_t value) {
+  if (value == 0) return false;
+  if (value == 1) return loopCount == 1;
+  if (value <= 8) return loopCount % value == 0;
+  if (value == 0x0d) return loopCount == 2;
+  if (value == 0x0e) return loopCount & 1;
+  if (value == 0x0f) return !(loopCount & 1);
+  const uint8_t phase = (loopCount - 1) % (value == 0x0b ? 8 : 4);
+  if (value == 9) return phase == 0 || phase == 2;
+  if (value == 0x0a) return phase == 0 || phase == 3;
+  if (value == 0x0b) return phase >= 4;
+  return loopCount >= 7;
+}
+
+static void applyPhraseNthConditions(PlaybackTrackState* track, PhraseRow* row, int rowIdx) {
+  const uint32_t loopCount = track->conditionVisits[rowIdx & 15];
+  for (int column = 0; column < 3; ++column) {
+    if (row->fx[column].command != fxNTH) continue;
+    const uint8_t value = row->fx[column].value;
+    if (!nthLoopPasses(loopCount, value >> 4)) {
+      row->note = row->instrument = EMPTY_VALUE_8;
+      row->volume = EMPTY_VALUE_16;
+      for (int left = 0; left < column; ++left) row->fx[left] = {FX_ID_EMPTY, 0};
+    }
+    if (!nthLoopPasses(loopCount, value & 0x0f)) {
+      for (int right = column + 1; right < 3; ++right)
+        row->fx[right] = {FX_ID_EMPTY, 0};
+    }
+    row->fx[column] = {FX_ID_EMPTY, 0};
+  }
+}
+
 static void resetTrackFXAuxState(PlaybackState* state, int trackIdx) {
   PlaybackTrackState* track = &state->tracks[trackIdx];
   memset(track->fxAuxState, 0, sizeof(track->fxAuxState));
@@ -52,6 +158,147 @@ static void resetTrackFXAuxState(PlaybackState* state, int trackIdx) {
 
 static void resetTableFXAuxState(PlaybackTableState* tableState) {
   memset(tableState->fxAuxState, 0, sizeof(tableState->fxAuxState));
+}
+
+FXCell playbackRepeatFX(PlaybackRepeatState* repeat, FXCell cell, int advance) {
+  if (cell.command == fxREP) {
+    if (advance) {
+      repeat->active = cell.value != 0 && repeat->last.command != FX_ID_EMPTY;
+      repeat->increment = (int8_t)cell.value;
+      repeat->limited = 0;
+    }
+  } else if (cell.command == fxRTO) {
+    if (advance && repeat->active) {
+      repeat->limited = 1;
+      repeat->limit = cell.value;
+    }
+  } else if (cell.command != FX_ID_EMPTY) {
+    if (advance) {
+      repeat->active = 0;
+      repeat->limited = 0;
+      repeat->last = cell;
+    }
+    return cell;
+  }
+  if (!repeat->active) return {FX_ID_EMPTY, 0};
+  if (advance) {
+    int next = (int)repeat->last.value + repeat->increment;
+    if (repeat->limited &&
+        ((repeat->increment > 0 && next >= repeat->limit) ||
+         (repeat->increment < 0 && next <= repeat->limit))) {
+      next = repeat->limit;
+      repeat->active = 0;
+    }
+    repeat->last.value = (uint8_t)next;
+  }
+  return repeat->last;
+}
+
+static void blendError(PlaybackState* state, BlendError error) {
+  state->blendError = error;
+  ++state->blendErrorCount;
+}
+
+static bool blendAllowed(PlaybackState* state, int trackIdx, FXId command) {
+  if (!blendDestination(command)) return false;
+  if (command >= fxF11 && command <= fxF28) {
+    const int address = command - fxF11;
+    const auto& config = state->p->trackInserts[trackIdx][address / 8];
+    const auto& descriptor = insertDescriptor(config.module);
+    return address % 8 < descriptor.count &&
+      descriptor.parameters[address % 8].mapping != InsertMapping::discrete;
+  }
+  return true;
+}
+
+static FXCell resolveBlendFX(PlaybackState* state, int trackIdx, PlaybackRepeatState& repeat,
+                             PlaybackBlendState& blend, FXCell cell, uint32_t key) {
+  if (cell.command == fxBEG) {
+    blend.active = 0;
+    repeat.active = 0;
+    if (!blendAllowed(state, trackIdx, repeat.last.command)) {
+      blendError(state, BlendError::destination);
+      return {FX_ID_EMPTY, 0};
+    }
+    const auto* segment = state->blends ? state->blends->find(key) : nullptr;
+    if (!segment || !segment->rows) {
+      blendError(state, BlendError::endpoint);
+      return {FX_ID_EMPTY, 0};
+    }
+    blend = {};
+    blend.begin = key;
+    blend.end = segment->end;
+    blend.rows = segment->rows;
+    blend.target = segment->target;
+    blend.curve = cell.value;
+    blend.start = blendValue(repeat.last.command, repeat.last.value) * 65536;
+    blend.current = blend.start;
+    blend.active = 1;
+    return repeat.last;
+  }
+  if (blend.active) ++blend.elapsed;
+  if (cell.command == fxEND) {
+    blend.active = 0;
+    repeat.active = 0;
+    if (!blendAllowed(state, trackIdx, repeat.last.command)) {
+      blendError(state, BlendError::destination);
+      return {FX_ID_EMPTY, 0};
+    }
+    repeat.last.value = cell.value;
+    return repeat.last;
+  }
+  if (cell.command != FX_ID_EMPTY) blend.active = 0;
+  return playbackRepeatFX(&repeat, cell);
+}
+
+static FXCell resolveTableFX(PlaybackState* state, int trackIdx, PlaybackTableState* table, int column) {
+  const int row = table->rows[column];
+  if (row != table->blendNextRow[column]) table->blend[column].active = 0;
+  table->blendNextRow[column] = row + 1;
+  FXCell cell = resolveBlendFX(state, trackIdx, table->repeat[column], table->blend[column],
+    state->p->tables[table->tableIdx].rows[row].fx[column],
+    blendTableKey(table->tableIdx, column, row));
+  for (int right = column + 1; right < 4; ++right) {
+    const FXCell condition =
+      state->p->tables[table->tableIdx].rows[row].fx[right];
+    if (condition.command == fxNTH && condition.value != 0 &&
+        (table->loopCount[column] + 1) % (uint32_t(condition.value) + 1) != 0)
+      return {FX_ID_EMPTY, 0};
+  }
+  return cell;
+}
+
+static PhraseRow resolvePhraseFX(PlaybackState* state, int trackIdx, const PhraseRow* row) {
+  auto* track = &state->tracks[trackIdx];
+  const uint32_t position = blendPhraseKey(0, 0, track->songRow, track->chainRow, track->phraseRow);
+  if (position != track->blendNextPosition)
+    for (auto& blend : track->blend) blend.active = 0;
+  uint32_t next = position + 1;
+  if (track->phraseRow == 15 && track->songRow < PROJECT_MAX_LENGTH) {
+    const int bar = track->chainRow + 1;
+    if (bar >= playbackResolveLengthAt(state->p, track->songRow, trackIdx) ||
+        playbackResolvePhraseAt(state->p, track->songRow, trackIdx, bar) == EMPTY_VALUE_16)
+      next = uint32_t(track->songRow + 1) << 8;
+  }
+  track->blendNextPosition = next;
+  PhraseRow resolved = *row;
+  for (int i = 0; i < 3; ++i)
+    resolved.fx[i] = resolveBlendFX(state, trackIdx, track->repeat[i], track->blend[i], row->fx[i],
+      blendPhraseKey(trackIdx, i, track->songRow, track->chainRow, track->phraseRow));
+  return resolved;
+}
+
+static void progressEuclidean(PlaybackState* state, int trackIdx) {
+  auto& track = state->tracks[trackIdx];
+  auto& euclidean = track.euclidean;
+  if (!euclidean.active) return;
+  if (track.note.pitchBase == EMPTY_VALUE_8 || track.note.instrument == EMPTY_VALUE_8) {
+    euclidean.active = 0;
+    return;
+  }
+  euclidean.step = (euclidean.step + 1) % euclidean.length;
+  if ((euclidean.step * euclidean.pulses) % euclidean.length < euclidean.pulses)
+    playbackRetriggerNote(state, trackIdx);
 }
 
 static void resetNoteFX(PlaybackState* state, int trackIdx) {
@@ -63,7 +310,27 @@ static void resetNoteFX(PlaybackState* state, int trackIdx) {
     track->note.fx[i].isOn = 0;
     track->note.fx[i].counter = 0;
     track->note.fx[i].acc = 0;
+    track->note.fx[i].tableSource = 0;
   }
+}
+
+static void resetSequencerFX(PlaybackTrackState* track) {
+  memset(track->blend, 0, sizeof(track->blend));
+  track->blendNextPosition = UINT32_MAX;
+  memset(track->repeat, 0, sizeof(track->repeat));
+  for (auto& repeat : track->repeat) repeat.last.command = FX_ID_EMPTY;
+  track->euclidean = {};
+  for (auto* table : {&track->note.instrumentTable, &track->note.auxTable}) {
+    memset(table->blend, 0, sizeof(table->blend));
+    memset(table->repeat, 0, sizeof(table->repeat));
+    for (auto& repeat : table->repeat) repeat.last.command = FX_ID_EMPTY;
+  }
+}
+
+void playbackClearTrackFX(PlaybackState* state, int trackIdx) {
+  auto* track = &state->tracks[trackIdx];
+  memset(track->note.fx, 0, sizeof(track->note.fx));
+  resetSequencerFX(track);
 }
 
 static void resetInstrumentFX(PlaybackTrackState* track) {
@@ -86,6 +353,7 @@ static void resetTrack(PlaybackState* state, int trackIdx) {
   track->chainRow = 0;
   track->phraseRow = 0;
   track->frameCounter = 0;
+  track->midiHeld = track->midiPending = 0;
   track->grooveIdx = 0;
   track->grooveRow = 0;
   track->pendingGrooveIdx = 0;
@@ -100,6 +368,7 @@ static void resetTrack(PlaybackState* state, int trackIdx) {
   memset(track->conditionVisits, 0, sizeof(track->conditionVisits));
   track->conditionRandom = 0x6d2b79f5u ^ (uint32_t)(trackIdx + 1) * 0x9e3779b9u;
   track->conditionPhrase = EMPTY_VALUE_16;
+  resetSequencerFX(track);
 
   track->note.pitchBase = EMPTY_VALUE_8;
   track->note.pitchFinal = EMPTY_VALUE_8;
@@ -126,6 +395,7 @@ static void resetTrack(PlaybackState* state, int trackIdx) {
   track->note.auxTable.tableIdx = EMPTY_VALUE_8;
   track->mode = PlaybackMode::stopped;
   track->queue.liveAction = LiveQueueAction::none;
+  track->queue.liveReference = -1;
   track->sliceBypass = 0;
   track->rnsSeeded = 0;
   track->rnsSlice = 0;
@@ -158,8 +428,11 @@ int playbackSequenceBypasses(const PlaybackTrackState* track, SequenceSource sou
 }
 
 void tableInit(PlaybackState* state, int trackIdx, struct PlaybackTableState* table, int tableIdx, int row, int speed) {
+  memset(table->blend, 0, sizeof(table->blend));
+  memset(table->blendNextRow, 0xff, sizeof(table->blendNextRow));
   table->tableIdx = tableIdx;
   table->baseSpeed = speed;
+  memset(table->heldFX, 0, sizeof(table->heldFX));
   if (tableIdx == EMPTY_VALUE_8) return;
 
   Project* p = state->p;
@@ -168,6 +441,7 @@ void tableInit(PlaybackState* state, int trackIdx, struct PlaybackTableState* ta
 
   for (int i = 0; i < 4; i++) {
     table->counters[i] = 0;
+    table->loopCount[i] = 0;
     table->rows[i] = row;
     table->speed[i] = speed;
 
@@ -181,6 +455,7 @@ void tableInit(PlaybackState* state, int trackIdx, struct PlaybackTableState* ta
 }
 
 void hopToTableRow(PlaybackState* state, int trackIdx, PlaybackTableState* table, int tableRow) {
+  for (auto& blend : table->blend) blend.active = 0;
   for (int c = 0; c < 4; c++) {
     table->counters[c] = 0;
     table->rows[c] = tableRow;
@@ -188,19 +463,50 @@ void hopToTableRow(PlaybackState* state, int trackIdx, PlaybackTableState* table
   }
 }
 
-void tableReadFX(PlaybackState* state, int trackIdx, struct PlaybackTableState* table, int fxIdx) {
+void tableReadFX(PlaybackState* state, int trackIdx, struct PlaybackTableState* table, int fxIdx, const FXCell* resolved) {
   uint8_t tableIdx = table->tableIdx;
   if (tableIdx == EMPTY_VALUE_8) return;
-  Project* p = state->p;
 
-  int tableRow = table->rows[fxIdx];
-  FXId fxType = p->tables[tableIdx].rows[tableRow].fx[fxIdx].command;
+  FXCell cell = resolved ? *resolved :
+    resolveTableFX(state, trackIdx, table, fxIdx);
+  table->currentFX[fxIdx] = cell;
+  FXId fxType = cell.command;
+  if (fxType == fxNTH && cell.value == 0) table->loopCount[fxIdx] = 0;
+  table->heldFX[fxIdx].isOn = 0;
   if (fxType == fxTBL) {
-    tableInit(state, trackIdx, &state->tracks[trackIdx].note.instrumentTable, p->tables[tableIdx].rows[tableRow].fx[fxIdx][1], 0, 1);
+    tableInit(state, trackIdx, &state->tracks[trackIdx].note.instrumentTable, cell.value, 0, 1);
   } else if (fxType == fxTBX) {
-    tableInit(state, trackIdx, &state->tracks[trackIdx].note.auxTable, p->tables[tableIdx].rows[tableRow].fx[fxIdx][1], 0, 1);
+    tableInit(state, trackIdx, &state->tracks[trackIdx].note.auxTable, cell.value, 0, 1);
   } else {
-    initFX(state, trackIdx, &p->tables[tableIdx].rows[tableRow].fx[fxIdx], table, fxIdx);
+    initFX(state, trackIdx, &cell, table, fxIdx);
+    if (fxType == fxSTA) fxType = fxSST;
+    if (fxType >= fxTotalCount || fxType == fxRET || fxType == fxDEL ||
+        fxType == fxOFF || fxType == fxKIL || fxType == fxNTH ||
+        (fxType >= fxMC1 && fxType <= fxMC4)) return;
+    table->heldCommand[fxIdx] = fxType;
+    auto& held = table->heldFX[fxIdx];
+    if (fxType >= fxOAR && fxType <= fxLEN) {
+      held = {};
+      held.isOn = 1;
+      held.fxValue = cell.value;
+    } else {
+      held = state->tracks[trackIdx].note.fx[fxType];
+    }
+  }
+}
+
+static void restoreHeldTableFX(PlaybackState* state, int trackIdx, PlaybackTableState* table) {
+  if (table->tableIdx == EMPTY_VALUE_8) return;
+  for (int lane = 0; lane < 4; ++lane) {
+    const auto& held = table->heldFX[lane];
+    if (!held.isOn) continue;
+    const FXId command = table->heldCommand[lane];
+    if (command >= fxOAR && command <= fxLEN) {
+      const FXCell cell{command, held.fxValue};
+      initFX(state, trackIdx, &cell, table, lane);
+    } else {
+      state->tracks[trackIdx].note.fx[command] = held;
+    }
   }
 }
 
@@ -231,8 +537,11 @@ static void tableProgress(PlaybackState* state, int trackIdx, struct PlaybackTab
       }
 
       // Check HOP on current row pointing to same row
-      FXId fxType = p->tables[table->tableIdx].rows[row].fx[i].command;
-      uint8_t fxValue = p->tables[table->tableIdx].rows[row].fx[i][1];
+      FXCell current = p->tables[table->tableIdx].rows[row].fx[i];
+      if (current.command == fxREP || current.command == fxRTO ||
+          (current.command == FX_ID_EMPTY && table->repeat[i].active)) current = table->currentFX[i];
+      FXId fxType = current.command;
+      uint8_t fxValue = current.value;
 
       if (fxType == fxHOP && (fxValue & 0xf) == row) {
         if (fxValue & 0xf0) {
@@ -253,6 +562,7 @@ static void tableProgress(PlaybackState* state, int trackIdx, struct PlaybackTab
       table->rows[i] = (row + 1) & 15;
 
       if (table->rows[i] == 0) {
+        table->loopCount[i]++;
         // Reset all loop counters for this column
         for (int c = 0; c < 16; c++) {
           table->fxAuxState[c][i] = 0;
@@ -278,8 +588,15 @@ static void tableProgress(PlaybackState* state, int trackIdx, struct PlaybackTab
       }
 
       // Check HOP on new row
-      fxType = p->tables[table->tableIdx].rows[row].fx[i].command;
-      fxValue = p->tables[table->tableIdx].rows[row].fx[i][1];
+      FXCell cell = resolveTableFX(state, trackIdx, table, i);
+      fxType = cell.command;
+      fxValue = cell.value;
+
+      if (fxType == fxTHO) {
+        table->rows[i] = fxValue & 0xf;
+        tableReadFX(state, trackIdx, table, i);
+        continue;
+      }
 
       if (fxType == fxHOP) {
         uint8_t hopTarget = fxValue & 0xf;
@@ -306,7 +623,7 @@ static void tableProgress(PlaybackState* state, int trackIdx, struct PlaybackTab
       }
 
       // No hop - read FX from current row
-      tableReadFX(state, trackIdx, table, i);
+      tableReadFX(state, trackIdx, table, i, &cell);
     }
   }
 }
@@ -317,6 +634,7 @@ void handleNoteOff(PlaybackState* state, int trackIdx) {
 
   track->achchidGateTicks = 0;
   track->achchidGateCounter = 0;
+  track->euclidean.active = 0;
 
   if (track->note.instrument == EMPTY_VALUE_8) return;
 
@@ -328,7 +646,7 @@ void handleNoteOff(PlaybackState* state, int trackIdx) {
 
   int isModernVoice = instType == InstrumentType::Braids ||
     instType == InstrumentType::SoundFont || instType == InstrumentType::Plaits || instType == InstrumentType::PlaitsAlt || instType == InstrumentType::Sample ||
-    instType == InstrumentType::DrumSynth || instType == InstrumentType::MME || instType == InstrumentType::Sintered ||
+    instType == InstrumentType::DrumSynth || instType == InstrumentType::DigiSophie || instType == InstrumentType::MME || instType == InstrumentType::Sintered ||
     instType == InstrumentType::AudioIn;
 
   int hasVolumeADSR = 0;
@@ -341,7 +659,8 @@ void handleNoteOff(PlaybackState* state, int trackIdx) {
 
   // Common note off for all instruments - send note off to all modulations
   for (int i = 0; i < 4; i++) {
-    if (track->note.modulation[i].modulation->destination == 1 && track->note.modulation[i].modulation->type == ModulationType::ADSR) {
+    if (track->note.modulation[i].modulation &&
+        track->note.modulation[i].modulation->destination == 1 && track->note.modulation[i].modulation->type == ModulationType::ADSR) {
       hasVolumeADSR = 1;
     }
     playbackModNoteOff(&track->note.modulation[i]);
@@ -358,10 +677,7 @@ void handleNoteOff(PlaybackState* state, int trackIdx) {
   }
 }
 
-static void initModulations(PlaybackState* state, int trackIdx, uint8_t oldInstrument, uint8_t newInstrument) {
-  PlaybackTrackState* track = &state->tracks[trackIdx];
-  Project* p = state->p;
-
+static void initModulations(PlaybackTrackState* track, Project* p, uint8_t oldInstrument, uint8_t newInstrument) {
   if (newInstrument == EMPTY_VALUE_8) return;
 
   const Modulation* mods = p->instruments[newInstrument].modulation;
@@ -374,7 +690,7 @@ static void initModulations(PlaybackState* state, int trackIdx, uint8_t oldInstr
 
     // Free and structural LFOs, and rhythmic gates with matching triggers,
     // keep their phase across notes.
-    int keepsPhase = (modulationIsTickLFO(mod->type) &&
+    int keepsPhase = mod->type == ModulationType::Audio || (modulationIsTickLFO(mod->type) &&
                       (mod->p2 == static_cast<uint8_t>(LFOTrigger::free) ||
                        mod->p2 == static_cast<uint8_t>(LFOTrigger::phrase) ||
                        mod->p2 == static_cast<uint8_t>(LFOTrigger::chain))) ||
@@ -399,15 +715,17 @@ static void restartStructuralLFOs(PlaybackState* state, int trackIdx, int entere
   PlaybackTrackState* track = &state->tracks[trackIdx];
   for (int i = 0; i < 4; ++i) {
     PlaybackModState* mod = &track->note.modulation[i];
-    if (!mod->modulation) continue;
-    if (mod->modulation->type == ModulationType::Sequence) {
-      if (mod->modulation->p1 != static_cast<uint8_t>(SequenceSource::tranceGate)) continue;
-      SequenceGateTrigger trigger = sequenceGateTrigger(mod->modulation);
+    const Modulation* definition = mod->modulation ? mod->modulation : mod->stoppedModulation;
+    if (!definition) continue;
+    if (definition->type == ModulationType::Sequence) {
+      if (definition->p1 != static_cast<uint8_t>(SequenceSource::tranceGate)) continue;
+      SequenceGateTrigger trigger = sequenceGateTrigger(definition);
       if ((enteredPhrase && trigger == SequenceGateTrigger::phrase) ||
           (enteredChain && trigger == SequenceGateTrigger::chain)) playbackModRestart(mod);
       continue;
     }
-    uint8_t trigger = (uint8_t)clampInt16((int16_t)mod->modulation->p2 + mod->p2Offset, 0, 255);
+    if (!modulationIsTickLFO(definition->type)) continue;
+    uint8_t trigger = (uint8_t)clampInt16((int16_t)definition->p2 + mod->p2Offset, 0, 255);
     if ((enteredPhrase && trigger == static_cast<uint8_t>(LFOTrigger::phrase)) ||
         (enteredChain && trigger == static_cast<uint8_t>(LFOTrigger::chain))) {
       playbackModRestart(mod);
@@ -436,7 +754,7 @@ static PhraseRow* phraseRowAt(Project* p, int trackIdx, int songRow, int chainRo
     return NULL;
   uint16_t chain = p->song[songRow][trackIdx];
   if (chain == EMPTY_VALUE_16) return NULL;
-  uint16_t phrase = p->chains[chain].rows[chainRow].phrase;
+  uint16_t phrase = playbackResolvePhraseAt(p, songRow, trackIdx, chainRow);
   return phrase == EMPTY_VALUE_16 ? NULL : &p->phrases[phrase].rows[phraseRow];
 }
 
@@ -508,9 +826,21 @@ static int rnnLastValueChanged(PlaybackTrackState* track, uint8_t value) {
   return track->rnnLastValue != value;
 }
 
-void readPhraseRowDirect(PlaybackState* state, int trackIdx, PhraseRow* phraseRow, int skipDelCheck) {
+void readPhraseRowDirect(PlaybackState* state, int trackIdx, PhraseRow* phraseRow, int skipDelCheck, int resolved) {
   PlaybackTrackState* track = &state->tracks[trackIdx];
+  if (track->midiHeld) return;
   Project* p = state->p;
+  PhraseRow effective;
+  if (!resolved) {
+    effective = skipDelCheck ? track->currentPhraseRow : resolvePhraseFX(state, trackIdx, phraseRow);
+    phraseRow = &effective;
+  }
+  if (!skipDelCheck) {
+    track->currentPhraseRow = *phraseRow;
+    if (phraseRow->note != EMPTY_VALUE_8 || phraseRow->instrument != EMPTY_VALUE_8 ||
+        rowHasFX(phraseRow, fxEUC)) track->euclidean.active = 0;
+    else progressEuclidean(state, trackIdx);
+  }
 
   uint8_t note = phraseRow->note;
   uint8_t instrument = phraseRow->instrument;
@@ -579,6 +909,13 @@ void readPhraseRowDirect(PlaybackState* state, int trackIdx, PhraseRow* phraseRo
   if (hasInstrumentTableFX && instrumentTableRow == EMPTY_VALUE_8) instrumentTableRow = 0;
   if (hasAuxTableFX && auxTableRow == EMPTY_VALUE_8) auxTableRow = 0;
 
+  if (instrument != EMPTY_VALUE_8 || (note != EMPTY_VALUE_8 && note != NOTE_OFF)) {
+    const uint8_t slots = (track->modulationEvents | (track->modulationEvents >> 4)) & 15;
+    track->modulationPreTriggerEvents &= ~(slots | (slots << 4));
+    track->modulationPreTriggerEvents |= track->modulationEvents;
+    track->modulationEvents = 0;
+  }
+
   // Instrument
   if (instrument != EMPTY_VALUE_8) {
     uint8_t oldInstrument = track->note.instrument;
@@ -595,7 +932,7 @@ void readPhraseRowDirect(PlaybackState* state, int trackIdx, PhraseRow* phraseRo
     }
 
     // Initialize modulations
-    initModulations(state, trackIdx, oldInstrument, instrument);
+    initModulations(track, p, oldInstrument, instrument);
 
     // Setup instrument
     setupInstrument(state, trackIdx);
@@ -629,6 +966,11 @@ void readPhraseRowDirect(PlaybackState* state, int trackIdx, PhraseRow* phraseRo
     tableInit(state, trackIdx, &track->note.auxTable, auxTable, auxTableRow, 1);
   } else if (auxTableRow != EMPTY_VALUE_8) {
     hopToTableRow(state, trackIdx, &track->note.auxTable, auxTableRow);
+  }
+
+  if (instrument != EMPTY_VALUE_8 || note != EMPTY_VALUE_8) {
+    restoreHeldTableFX(state, trackIdx, &track->note.instrumentTable);
+    restoreHeldTableFX(state, trackIdx, &track->note.auxTable);
   }
 
   // Read new FX
@@ -710,7 +1052,7 @@ void readPhraseRowDirect(PlaybackState* state, int trackIdx, PhraseRow* phraseRo
   if (note != EMPTY_VALUE_8 && note != NOTE_OFF && track->mode != PlaybackMode::phraseRow) {
     uint16_t chainIdx = p->song[track->songRow][trackIdx];
     if (chainIdx != EMPTY_VALUE_16) {
-      int8_t transpose = p->chains[chainIdx].rows[track->chainRow].transpose;
+      int8_t transpose = playbackResolveTransposeAt(p, track->songRow, trackIdx, track->chainRow);
       if (p->instruments[track->note.instrument].transposeEnabled) {
         track->note.pitchBase += transpose;
       }
@@ -772,16 +1114,33 @@ void readPhraseRowDirect(PlaybackState* state, int trackIdx, PhraseRow* phraseRo
     track->note.sequenceVolume = (uint8_t)volume;
     if (!playbackSequenceBypasses(track, SequenceSource::volume)) track->note.volume = (uint8_t)volume;
   }
+  for (const auto& fx : phraseRow->fx) {
+    if (fx.command != fxEUC) continue;
+    auto& euclidean = track->euclidean;
+    euclidean.length = (fx.value & 0xf) + 1;
+    euclidean.pulses = std::min<int>(fx.value >> 4, euclidean.length);
+    euclidean.step = 0;
+    euclidean.active = euclidean.pulses != 0 && track->note.pitchBase != EMPTY_VALUE_8 &&
+      track->note.instrument != EMPTY_VALUE_8;
+    if (euclidean.active && note == EMPTY_VALUE_8) playbackRetriggerNote(state, trackIdx);
+  }
 }
 
 void readPhraseRow(PlaybackState* state, int trackIdx, int skipDelCheck) {
   PlaybackTrackState* track = &state->tracks[trackIdx];
+  if (!skipDelCheck) track->frameCounter = 0;
   Project* p = state->p;
 
   // If using phrase row mode, use cached phrase row
   if (track->mode == PlaybackMode::phraseRow) {
-    if (!skipDelCheck && !phraseRowConditionsPass(track, &track->currentPhraseRow, track->phraseRow)) return;
-    readPhraseRowDirect(state, trackIdx, &track->currentPhraseRow, skipDelCheck);
+    PhraseRow effective = skipDelCheck ? track->currentPhraseRow :
+      resolvePhraseFX(state, trackIdx, &track->currentPhraseRow);
+    if (!skipDelCheck && !phraseRowConditionsPass(track, &effective, track->phraseRow)) {
+      progressEuclidean(state, trackIdx);
+      return;
+    }
+    if (!skipDelCheck) applyPhraseNthConditions(track, &effective, track->phraseRow);
+    readPhraseRowDirect(state, trackIdx, &effective, skipDelCheck, 1);
     return;
   }
 
@@ -790,7 +1149,7 @@ void readPhraseRow(PlaybackState* state, int trackIdx, int skipDelCheck) {
 
   uint16_t chainIdx = p->song[track->songRow][trackIdx];
   if (chainIdx != EMPTY_VALUE_16) {
-    uint16_t phraseIdx = p->chains[chainIdx].rows[track->chainRow].phrase;
+    uint16_t phraseIdx = playbackResolvePhraseAt(p, track->songRow, trackIdx, track->chainRow);
     if (phraseIdx != EMPTY_VALUE_16) {
       if (track->conditionPhrase != phraseIdx) {
         track->conditionPhrase = phraseIdx;
@@ -800,7 +1159,13 @@ void readPhraseRow(PlaybackState* state, int trackIdx, int skipDelCheck) {
       Phrase* phrase = &p->phrases[phraseIdx];
       PhraseRow* currentRow = &phrase->rows[phraseRow];
 
-      if (!skipDelCheck && !phraseRowConditionsPass(track, currentRow, phraseRow)) return;
+      PhraseRow effective = skipDelCheck ? track->currentPhraseRow : resolvePhraseFX(state, trackIdx, currentRow);
+      currentRow = &effective;
+      if (!skipDelCheck && !phraseRowConditionsPass(track, currentRow, phraseRow)) {
+        progressEuclidean(state, trackIdx);
+        return;
+      }
+      if (!skipDelCheck) applyPhraseNthConditions(track, currentRow, phraseRow);
 
       // Check for SNG command in Song mode
       if (track->mode == PlaybackMode::song) {
@@ -819,7 +1184,7 @@ void readPhraseRow(PlaybackState* state, int trackIdx, int skipDelCheck) {
             if (newSongRow >= 0 && newSongRow < PROJECT_MAX_LENGTH) {
               uint16_t targetChainIdx = p->song[newSongRow][trackIdx];
               if (targetChainIdx != EMPTY_VALUE_16) {
-                uint16_t targetPhraseIdx = p->chains[targetChainIdx].rows[0].phrase;
+                uint16_t targetPhraseIdx = playbackResolvePhraseAt(p, newSongRow, trackIdx, 0);
                 if (targetPhraseIdx != EMPTY_VALUE_16) {
                   // Bounce: SNG jump landing past the end of the selected song
                   // region stops the track instead of playing outside it
@@ -830,6 +1195,7 @@ void readPhraseRow(PlaybackState* state, int trackIdx, int skipDelCheck) {
                   }
 
                   // Valid target, perform jump and read from new position
+                  for (auto& blend : track->blend) blend.active = 0;
                   track->songRow = newSongRow;
                   track->chainRow = 0;
                   track->phraseRow = 0;
@@ -862,6 +1228,7 @@ void readPhraseRow(PlaybackState* state, int trackIdx, int skipDelCheck) {
 
           if (loopCount == 0) {
             // Unconditional jump to next phrase
+            for (auto& blend : track->blend) blend.active = 0;
             track->phraseRow = 15;
             if (moveToNextPhraseRow(state, trackIdx)) {
               return;
@@ -889,14 +1256,21 @@ void readPhraseRow(PlaybackState* state, int trackIdx, int skipDelCheck) {
                 }
               }
               track->phraseRow = targetRow;
-              currentRow = &phrase->rows[targetRow];
+              for (auto& blend : track->blend) blend.active = 0;
+              effective = resolvePhraseFX(state, trackIdx, &phrase->rows[targetRow]);
+              if (!phraseRowConditionsPass(track, &effective, targetRow)) {
+                progressEuclidean(state, trackIdx);
+                return;
+              }
+              applyPhraseNthConditions(track, &effective, targetRow);
+              currentRow = &effective;
             }
           }
           break;
         }
       }
 
-      readPhraseRowDirect(state, trackIdx, currentRow, skipDelCheck);
+      readPhraseRowDirect(state, trackIdx, currentRow, skipDelCheck, 1);
     } else {
       // Safeguard for phrase in chain
       resetTrack(state, trackIdx);
@@ -993,15 +1367,17 @@ int16_t playbackLiveStickOutput(const PlaybackState* state, uint8_t instrument,
   return (int16_t)clampInt(value, -32385, 32385);
 }
 
-int16_t playbackSequenceGateOutput(const Modulation* definition, uint32_t ticks) {
+int16_t playbackSequenceGateOutput(const Modulation* definition, uint32_t ticks,
+                                   const uint8_t (*wavetables)[32]) {
   if (!definition) return 0;
   if (definition->p1 != static_cast<uint8_t>(SequenceSource::tranceGate)) return 0;
   uint32_t step = (uint32_t)(ticks / tranceGateTicksPerStep(sequenceGateRate(definition)));
   uint8_t length = sequenceGateLength(definition);
-  if (!tranceGatePatternOpen(sequenceGatePattern(definition), length, step)) return 0;
+  uint32_t pattern = tranceGatePatternMask(sequenceGatePattern(definition), wavetables, length);
+  if (!(pattern & (0x80000000u >> (step % length)))) return 0;
   int activeCount = 0, activeIndex = 0;
   for (int i = 0; i < length; ++i) {
-    if (!tranceGatePatternOpen(sequenceGatePattern(definition), length, i)) continue;
+    if (!(pattern & (0x80000000u >> i))) continue;
     if ((uint32_t)i == step % length) activeIndex = activeCount;
     ++activeCount;
   }
@@ -1029,7 +1405,7 @@ static int16_t sequenceSourceOutput(const PlaybackState* state, PlaybackTrackSta
       break;
     }
     case SequenceSource::tranceGate: {
-      raw = playbackSequenceGateOutput(definition, mod->counter);
+      raw = playbackSequenceGateOutput(definition, mod->counter, state->p->ayWavetables);
       ++mod->counter;
       break;
     }
@@ -1040,7 +1416,7 @@ static int16_t sequenceSourceOutput(const PlaybackState* state, PlaybackTrackSta
   return (int16_t)clampInt(raw * amount / 127, -32385, 32385);
 }
 
-static void processModulationsForTrack(PlaybackState* state, PlaybackTrackState* track) {
+static void processModulationsForTrack(PlaybackState* state, PlaybackTrackState* track, bool advanceClock = true) {
   if (track->note.instrument == EMPTY_VALUE_8) return;
 
   InstrumentType type = state->p->instruments[track->note.instrument].type;
@@ -1075,8 +1451,9 @@ static void processModulationsForTrack(PlaybackState* state, PlaybackTrackState*
     // Skip if modulation not initialized or destination == 0 (no destination)
     if (!mod->modulation || mod->modulation->destination == 0 ||
         mod->modulation->type == ModulationType::FLFO ||
+        mod->modulation->type == ModulationType::Audio ||
         mod->modulation->type == ModulationType::Sequence) continue;
-    playbackModNext(mod);
+    if (advanceClock || !modulationIsTickLFO(mod->modulation->type)) playbackModNext(mod);
     if (modulationIsLiveStick(mod->modulation->type)) {
       mod->outValue = playbackLiveStickOutput(state, track->note.instrument, i, mod->modulation);
     }
@@ -1092,12 +1469,13 @@ static void processModulationsForTrack(PlaybackState* state, PlaybackTrackState*
       mod->outValue = 0;
       continue;
     }
-    mod->outValue = sequenceSourceOutput(state, track, mod);
+    if (advanceClock || mod->modulation->p1 != static_cast<uint8_t>(SequenceSource::tranceGate))
+      mod->outValue = sequenceSourceOutput(state, track, mod);
   }
 }
 
-static void processModulations(PlaybackState* state, int trackIdx) {
-  processModulationsForTrack(state, &state->tracks[trackIdx]);
+static void processModulations(PlaybackState* state, int trackIdx, bool advanceClock = true) {
+  processModulationsForTrack(state, &state->tracks[trackIdx], advanceClock);
 }
 
 static void handleInstrument(PlaybackState* state, int trackIdx) {
@@ -1127,6 +1505,7 @@ static void handleInstrument(PlaybackState* state, int trackIdx) {
   case InstrumentType::BYOWTBL:
   case InstrumentType::AChChid:
   case InstrumentType::DrumSynth:
+  case InstrumentType::DigiSophie:
   case InstrumentType::MME:
   case InstrumentType::Sintered:
   case InstrumentType::AudioIn:
@@ -1136,7 +1515,71 @@ static void handleInstrument(PlaybackState* state, int trackIdx) {
   }
 }
 
-static void nextFrame(PlaybackState* state, int trackIdx, int chipIdx) {
+static uint32_t phraseStepThreshold(const Project* p, const PlaybackTrackState* track) {
+  const uint32_t groove = p->grooves[track->grooveIdx].speed[track->grooveRow];
+  if (p->signedTrackSpeed) {
+    const int speed = int8_t(track->speedRatio);
+    return groove * (speed < 0 ? 1 - speed : 1);
+  }
+  const int ratio = track->speedRatio <= 0x10 ? track->speedRatio : 9;
+  return groove * speedDenominator[ratio];
+}
+
+static bool updateBlend(PlaybackState* state, int trackIdx, PlaybackRepeatState& repeat,
+                        PlaybackBlendState& blend, uint32_t phase, uint32_t period) {
+  if (!blend.active) return false;
+  const auto* segment = state->blends ? state->blends->find(blend.begin) : nullptr;
+  if (!segment || segment->end != blend.end || segment->rows != blend.rows ||
+      !blendAllowed(state, trackIdx, repeat.last.command)) {
+    blend.active = 0;
+    blendError(state, BlendError::endpoint);
+    return false;
+  }
+  const int progress = int(std::min<int64_t>(65536,
+    (int64_t(blend.elapsed) * 65536 + int64_t(phase) * 65536 / std::max(period, 1u)) /
+    blend.rows));
+  if (blend.target != segment->target) {
+    blend.start = blend.current;
+    blend.rebase = progress;
+    blend.target = segment->target;
+  }
+  const int local = blend.rebase >= 65536 ? 65536 :
+    int(int64_t(std::max(progress - int(blend.rebase), 0)) * 65536 / (65536 - blend.rebase));
+  const int shaped = blendCurve(local, blend.curve);
+  const int32_t target = blendValue(repeat.last.command, blend.target) * 65536;
+  blend.current = blend.start + int32_t(int64_t(target - blend.start) * shaped / 65536);
+  const int value = blend.current >= 0 ? (blend.current + 32768) / 65536 :
+    -int((-int64_t(blend.current) + 32768) / 65536);
+  repeat.last.value = uint8_t(value);
+  return true;
+}
+
+static void applyBlends(PlaybackState* state, int trackIdx) {
+  auto* track = &state->tracks[trackIdx];
+  for (auto* table : {&track->note.instrumentTable, &track->note.auxTable}) {
+    if (table->tableIdx == EMPTY_VALUE_8) continue;
+    for (int lane = 0; lane < 4; ++lane)
+      if (updateBlend(state, trackIdx, table->repeat[lane], table->blend[lane],
+                      table->counters[lane], table->speed[lane])) {
+        const FXCell cell = table->repeat[lane].last;
+        const FXId command = cell.command == fxSTA ? fxSST : cell.command;
+        bool phraseOverride = false;
+        if (track->frameCounter == 0 && track->note.fx[command].tableSource == 0)
+          for (const auto& fx : track->currentPhraseRow.fx)
+            phraseOverride |= (fx.command == fxSTA ? fxSST : fx.command) == command;
+        if (!phraseOverride) tableReadFX(state, trackIdx, table, lane, &cell);
+      }
+  }
+  for (int lane = 0; lane < 3; ++lane)
+    if (track->blend[lane].active &&
+        updateBlend(state, trackIdx, track->repeat[lane], track->blend[lane],
+                    track->speedPhase, phraseStepThreshold(state->p, track))) {
+      const FXCell cell = track->repeat[lane].last;
+      initFX(state, trackIdx, &cell, nullptr, -1);
+    }
+}
+
+static void nextFrame(PlaybackState* state, int trackIdx, int chipIdx, bool advanceClock = true) {
   PlaybackTrackState* track = &state->tracks[trackIdx];
   Project* p = state->p;
 
@@ -1147,15 +1590,16 @@ static void nextFrame(PlaybackState* state, int trackIdx, int chipIdx) {
   }
 
   resetOffsets(state, trackIdx);
-  handleFX(state, trackIdx, chipIdx);
-  if (track->achchidGateTicks) {
+  if (advanceClock) applyBlends(state, trackIdx);
+  if (advanceClock) handleFX(state, trackIdx, chipIdx);
+  if (advanceClock && track->achchidGateTicks) {
     if (track->achchidGateCounter >= track->achchidGateTicks) {
       handleNoteOff(state, trackIdx);
     } else {
       track->achchidGateCounter++;
     }
   }
-  processModulations(state, trackIdx);
+  processModulations(state, trackIdx, advanceClock);
   handleInstrument(state, trackIdx);
 
   // Final pitch calculation
@@ -1198,10 +1642,28 @@ static void nextFrame(PlaybackState* state, int trackIdx, int chipIdx) {
   }
 }
 
-static void syncLayerTracks(PlaybackState* state, int trackIdx) {
+static void applyModulationEvents(PlaybackTrackState& track, uint8_t events) {
+  for (int mod = 0; mod < 4; ++mod) {
+    if (events & (1u << (mod + 4))) playbackModKill(&track.note.modulation[mod]);
+    else if (events & (1u << mod)) playbackModRetrigger(&track.note.modulation[mod]);
+  }
+}
+
+static void syncLayerTracks(PlaybackState* state, int trackIdx, bool advanceClock = true) {
   PlaybackTrackState& parent = state->tracks[trackIdx];
   const Instrument* layer = parent.note.instrument < PROJECT_MAX_INSTRUMENTS
     ? &state->p->instruments[parent.note.instrument] : nullptr;
+  const bool isLayer = layer && layer->type == InstrumentType::Layer;
+  const uint8_t trackBit = (uint8_t)(1u << trackIdx);
+  if (!isLayer && !(state->layerTrackMask & trackBit)) {
+    parent.modulationEvents = parent.modulationPreTriggerEvents = 0;
+    for (int lane = 0; lane < INSTRUMENT_LAYER_COUNT; ++lane) {
+      parent.liveControls[liveSource1 + lane * 2] = 128;
+      parent.liveControls[liveSource2 + lane * 2] = 0;
+    }
+    return;
+  }
+  state->layerTrackMask &= ~trackBit;
   int layerVolume = layer ? layer->volume : 0;
   for (const auto& mod : parent.note.modulation) {
     if (!mod.modulation || mod.modulation->destination != 1) continue;
@@ -1212,24 +1674,8 @@ static void syncLayerTracks(PlaybackState* state, int trackIdx) {
   for (int lane = 0; lane < INSTRUMENT_LAYER_COUNT; ++lane) {
     PlaybackTrackState& child = state->layerTracks[trackIdx][lane];
     const uint8_t oldInstrument = child.note.instrument;
-    const PlaybackChipNoteState oldChip = child.note.chip;
-    const NativeFMValues oldNativeFM = child.note.nativeFM;
-    const NativeFMValues oldNativeFMCurrent = child.note.nativeFMCurrent;
-    const NativeFMValues oldNativeFMRemaining = child.note.nativeFMRemaining;
-    int16_t oldSlewCurrent[fxTotalCount], oldSlewTarget[fxTotalCount];
-    uint8_t oldSlewRemaining[fxTotalCount];
-    memcpy(oldSlewCurrent, child.slewCurrent, sizeof(oldSlewCurrent));
-    memcpy(oldSlewTarget, child.slewTarget, sizeof(oldSlewTarget));
-    memcpy(oldSlewRemaining, child.slewRemaining, sizeof(oldSlewRemaining));
-    PlaybackFXState oldFX[fxTotalCount];
-    memcpy(oldFX, child.note.fx, sizeof(oldFX));
-    PlaybackModState modulations[4];
-    memcpy(modulations, child.note.modulation, sizeof(modulations));
-    child = parent;
-    memcpy(child.note.modulation, modulations, sizeof(modulations));
-
     int cents = 0, volume = 0;
-    if (layer && layer->type == InstrumentType::Layer) {
+    if (isLayer) {
       const int centsFX = fxL1C + lane * 2, volumeFX = fxL1V + lane * 2;
       const uint8_t transpose = parent.note.fx[centsFX].isOn
         ? parent.note.fx[centsFX].fxValue : layer->chip.layer.entries[lane].transpose;
@@ -1250,17 +1696,36 @@ static void syncLayerTracks(PlaybackState* state, int trackIdx) {
     volume = clampInt(volume, 0, 255);
     parent.liveControls[liveSource1 + lane * 2] = (uint8_t)(((cents + 2400) * 255 + 2400) / 4800);
     parent.liveControls[liveSource2 + lane * 2] = (uint8_t)volume;
-
-    uint8_t slot = layer && layer->type == InstrumentType::Layer
-      ? layer->chip.layer.entries[lane].instrument : EMPTY_VALUE_8;
+    const uint8_t slot = isLayer ? layer->chip.layer.entries[lane].instrument : EMPTY_VALUE_8;
     if (slot >= PROJECT_MAX_INSTRUMENTS || state->p->instruments[slot].type == InstrumentType::none ||
         state->p->instruments[slot].type == InstrumentType::Layer) {
       child.note.instrument = EMPTY_VALUE_8;
+      child.liveInstrument = EMPTY_VALUE_8;
       child.note.noteTriggered = child.note.noteReleased = 0;
       child.note.noteKilled = oldInstrument != EMPTY_VALUE_8;
-      memset(child.note.modulation, 0, sizeof(child.note.modulation));
+      if (child.note.noteKilled) {
+        state->layerTrackMask |= trackBit;
+        memset(child.note.modulation, 0, sizeof(child.note.modulation));
+        memset(child.midiCCPending, 0, sizeof(child.midiCCPending));
+      }
       continue;
     }
+    state->layerTrackMask |= trackBit;
+    const PlaybackChipNoteState oldChip = child.note.chip;
+    const NativeFMValues oldNativeFM = child.note.nativeFM;
+    const NativeFMValues oldNativeFMCurrent = child.note.nativeFMCurrent;
+    const NativeFMValues oldNativeFMRemaining = child.note.nativeFMRemaining;
+    int16_t oldSlewCurrent[fxTotalCount], oldSlewTarget[fxTotalCount];
+    uint8_t oldSlewRemaining[fxTotalCount];
+    memcpy(oldSlewCurrent, child.slewCurrent, sizeof(oldSlewCurrent));
+    memcpy(oldSlewTarget, child.slewTarget, sizeof(oldSlewTarget));
+    memcpy(oldSlewRemaining, child.slewRemaining, sizeof(oldSlewRemaining));
+    PlaybackFXState oldFX[fxTotalCount];
+    memcpy(oldFX, child.note.fx, sizeof(oldFX));
+    PlaybackModState modulations[4];
+    memcpy(modulations, child.note.modulation, sizeof(modulations));
+    child = parent;
+    memcpy(child.note.modulation, modulations, sizeof(modulations));
 
     child.note.instrument = slot;
     if (oldInstrument == slot) {
@@ -1283,12 +1748,10 @@ static void syncLayerTracks(PlaybackState* state, int trackIdx) {
     child.note.fineOffset += cents;
     child.note.volume1 = (uint8_t)((volume * layerVolume + 127) / 255);
     child.note.layerGainActive = 1;
-    if (oldInstrument != slot || child.note.noteTriggered) {
-      for (int m = 0; m < 4; ++m) {
-        playbackModInit(&child.note.modulation[m], &state->p->instruments[slot].modulation[m]);
-        playbackModSetAYWavetables(&child.note.modulation[m], state->p->ayWavetables);
-      }
-    }
+    applyModulationEvents(child, parent.modulationPreTriggerEvents);
+    if (oldInstrument != slot || child.note.noteTriggered)
+      initModulations(&child, state->p, oldInstrument, slot);
+    applyModulationEvents(child, parent.modulationEvents);
     if (child.note.noteReleased || child.note.noteKilled)
       for (auto& modulation : child.note.modulation) playbackModNoteOff(&modulation);
 
@@ -1307,21 +1770,23 @@ static void syncLayerTracks(PlaybackState* state, int trackIdx) {
         const FXCell cell = {(FXId)fx, child.note.fx[fx].fxValue};
         initFX(state, trackIdx, &cell, nullptr, -1);
       }
-      if (fxHandlers[fx].handle) {
+      if (advanceClock && fxHandlers[fx].handle) {
         fxHandlers[fx].handle(state, &state->tracks[trackIdx], trackIdx, trackIdx,
                               &state->tracks[trackIdx].note.fx[fx]);
         state->tracks[trackIdx].note.fx[fx].counter++;
       }
     }
-    processModulationsForTrack(state, &state->tracks[trackIdx]);
+    processModulationsForTrack(state, &state->tracks[trackIdx], advanceClock);
     handleInstrument(state, trackIdx);
     child = state->tracks[trackIdx];
     state->tracks[trackIdx] = parentTrack;
   }
+  parent.modulationEvents = parent.modulationPreTriggerEvents = 0;
 }
 
 static int applyLiveQueue(PlaybackState* state, int trackIdx) {
   PlaybackTrackState* track = &state->tracks[trackIdx];
+  for (auto& blend : track->blend) blend.active = 0;
   LiveQueueAction action = track->queue.liveAction;
   if (action == LiveQueueAction::stopNormal || action == LiveQueueAction::stopUrgent) {
     resetTrack(state, trackIdx);
@@ -1368,6 +1833,19 @@ static int moveToNextPhraseRow(PlaybackState* state, int trackIdx) {
   if (track->phraseRow >= 16) {
     track->phraseRow = 0;
     enteredPhrase = 1;
+    state->phraseBoundaryMask |= 1u << trackIdx;
+    int nextChainRow = track->chainRow + 1;
+    bool chainBoundary = track->mode == PlaybackMode::phrase ||
+        (track->mode == PlaybackMode::chain && p->viewMode == ViewMode::simplified &&
+         p->playheadMode == PlayheadMode::loopActiveBar) ||
+        track->songRow == EMPTY_VALUE_16 ||
+        nextChainRow >= playbackResolveLengthAt(p, track->songRow, trackIdx) ||
+        playbackResolvePhraseAt(p, track->songRow, trackIdx, nextChainRow) == EMPTY_VALUE_16 ||
+        (state->loopRange.enabled && state->loopRange.level == 1 && track->loop &&
+         track->songRow == state->loopRange.endSongRow &&
+         track->chainRow == state->loopRange.endChainRow);
+    if (chainBoundary)
+      state->chainBoundaryMask |= 1u << trackIdx;
 
     if (track->queue.liveAction == LiveQueueAction::urgent ||
         track->queue.liveAction == LiveQueueAction::stopUrgent) {
@@ -1399,9 +1877,7 @@ static int moveToNextPhraseRow(PlaybackState* state, int trackIdx) {
 
     if (track->queue.liveAction == LiveQueueAction::normal ||
         track->queue.liveAction == LiveQueueAction::stopNormal) {
-      int chain = track->songRow == EMPTY_VALUE_16 ? EMPTY_VALUE_16 : p->song[track->songRow][trackIdx];
-      int next = track->chainRow + 1;
-      if (chain == EMPTY_VALUE_16 || next >= 16 || p->chains[chain].rows[next].phrase == EMPTY_VALUE_16) {
+      if (chainBoundary) {
         stopped = applyLiveQueue(state, trackIdx);
         resetTrackFXAuxState(state, trackIdx);
         if (!stopped) restartStructuralLFOs(state, trackIdx, 1, 1);
@@ -1412,11 +1888,12 @@ static int moveToNextPhraseRow(PlaybackState* state, int trackIdx) {
     // Play mode logic:
     // Song playback
     if (track->mode == PlaybackMode::song) {
-      // Next chain row
+      // Next chain row (or pattern bar in simplified view)
       int chain = p->song[track->songRow][trackIdx];
       if (chain != EMPTY_VALUE_16) {
         int chainRow = track->chainRow + 1;
-        if (chainRow >= 16 || p->chains[chain].rows[chainRow].phrase == EMPTY_VALUE_16) {
+        if (chainRow >= playbackResolveLengthAt(p, track->songRow, trackIdx) ||
+            playbackResolvePhraseAt(p, track->songRow, trackIdx, chainRow) == EMPTY_VALUE_16) {
           // Check song-level loop before advancing song row
           if (state->loopRange.enabled && state->loopRange.level == 0 && track->loop &&
               track->songRow == state->loopRange.endSongRow) {
@@ -1484,19 +1961,59 @@ static int moveToNextPhraseRow(PlaybackState* state, int trackIdx) {
         resetTrack(state, trackIdx);
       }
     }
-    // Chain playback
+    // Chain playback (in simplified view this is "pattern playback").
+    // PlayheadMode (Loop: BAR/PAT) applies ONLY in simplified view; classic
+    // mode is byte-for-byte unchanged.
     else if (track->mode == PlaybackMode::chain) {
       int chain = p->song[track->songRow][trackIdx];
-      int chainRow = track->chainRow + 1;
-      if (chainRow >= 16 || p->chains[chain].rows[chainRow].phrase == EMPTY_VALUE_16) {
-        chainRow = track->loop ? 0 : -1;
-      }
-      if (chainRow < 0 || p->chains[chain].rows[chainRow].phrase == EMPTY_VALUE_16) {
-        resetTrack(state, trackIdx);
-        stopped = 1;
+      if (p->viewMode == ViewMode::simplified) {
+        // Simplified: walk the pattern's bars. PlayheadMode decides the loop
+        // target once the end of the play range is reached:
+        //   loopActiveBar ("Loop: BAR") — the play range is ONLY the queued
+        //     bar (mimics classic phrase-view playback on the viewed bar);
+        //     it never advances past queue.chainRow.
+        //   followPattern ("Loop: PAT") — the play range is the whole
+        //     pattern; when its end is reached it loops back to bar 0
+        //     (like a chain screen playing from its first phrase).
+        int len = playbackResolveLengthAt(p, track->songRow, trackIdx);
+        if (p->playheadMode == PlayheadMode::loopActiveBar) {
+          int loopBar = track->queue.chainRow;
+          if (loopBar < 0 || loopBar >= len) loopBar = 0;
+          // One bar is queue.bar..queue.bar+15 phrase rows; at overflow the
+          // playhead returns to the queued bar (or stops without loop).
+          if (!track->loop) {
+            resetTrack(state, trackIdx);
+            stopped = 1;
+          } else {
+            track->chainRow = loopBar;
+          }
+        } else {
+          int chainRow = track->chainRow + 1;
+          if (chainRow >= len ||
+              playbackResolvePhraseAt(p, track->songRow, trackIdx, chainRow) == EMPTY_VALUE_16) {
+            chainRow = track->loop ? 0 : -1;
+          }
+          if (chainRow < 0 || chainRow >= 16 ||
+              playbackResolvePhraseAt(p, track->songRow, trackIdx, chainRow) == EMPTY_VALUE_16) {
+            resetTrack(state, trackIdx);
+            stopped = 1;
+          } else {
+            track->chainRow = chainRow;
+          }
+        }
       } else {
-        track->chainRow = chainRow;
-        enteredChain = chainRow == 0;
+        // Classic: unchanged chain logic.
+        int chainRow = track->chainRow + 1;
+        if (chainRow >= 16 || p->chains[chain].rows[chainRow].phrase == EMPTY_VALUE_16) {
+          chainRow = track->loop ? 0 : -1;
+        }
+        if (chainRow < 0 || p->chains[chain].rows[chainRow].phrase == EMPTY_VALUE_16) {
+          resetTrack(state, trackIdx);
+          stopped = 1;
+        } else {
+          track->chainRow = chainRow;
+          enteredChain = chainRow == 0;
+        }
       }
     }
     // Phrase playback
@@ -1511,7 +2028,9 @@ static int moveToNextPhraseRow(PlaybackState* state, int trackIdx) {
     else if (track->mode == PlaybackMode::live) {
       int chain = p->song[track->songRow][trackIdx];
       int chainRow = track->chainRow + 1;
-      if (chainRow >= 16 || p->chains[chain].rows[chainRow].phrase == EMPTY_VALUE_16) {
+      int liveLen = playbackResolveLengthAt(p, track->songRow, trackIdx);
+      if (chainRow >= liveLen ||
+          playbackResolvePhraseAt(p, track->songRow, trackIdx, chainRow) == EMPTY_VALUE_16) {
         track->chainRow = 0;
         enteredChain = 1;
       } else {
@@ -1555,6 +2074,11 @@ static int skipZeroGrooveRows(PlaybackState* state, int trackIdx) {
 
 void playbackInit(PlaybackState* state, Project* project) {
   state->p = project;
+  state->blends = nullptr;
+  state->blendError = BlendError::none;
+  state->blendErrorCount = 0;
+  state->layerTrackMask = 0;
+  state->phraseBoundaryMask = state->chainBoundaryMask = 0;
   memset(state->liveStickAxes, 0, sizeof(state->liveStickAxes));
   resetLiveStickRate(state);
   state->liveStickWasPlaying = 0;
@@ -1567,7 +2091,8 @@ void playbackInit(PlaybackState* state, Project* project) {
 
   for (int c = 0; c < PROJECT_MAX_TRACKS; c++) {
     memset(state->layerTracks[c], 0, sizeof(state->layerTracks[c]));
-    for (auto& layer : state->layerTracks[c]) layer.note.instrument = EMPTY_VALUE_8;
+    for (auto& layer : state->layerTracks[c])
+      layer.note.instrument = layer.liveInstrument = EMPTY_VALUE_8;
     memset(&state->tracks[c].inserts, 0, sizeof(InsertAutomation));
     state->tracks[c].insertReset = 0;
     state->tracks[c].liveInstrument = EMPTY_VALUE_8;
@@ -1594,10 +2119,23 @@ int playbackIsPlaying(PlaybackState* state) {
   return 0;
 }
 
+int playbackTransportIsPlaying(const PlaybackState* state) {
+  for (int t = 0; t < state->p->tracksCount; ++t) {
+    const auto mode = state->tracks[t].mode;
+    if (mode != PlaybackMode::none && mode != PlaybackMode::stopped && mode != PlaybackMode::phraseRow)
+      return 1;
+  }
+  return 0;
+}
+
 void playbackSetLoopRange(PlaybackState* state, LoopRange range) {
   state->loopRange = range;
   if (range.enabled)
-    for (int i = 0; i < PROJECT_MAX_TRACKS; ++i) state->tracks[i].queue.liveAction = LiveQueueAction::none;
+    for (auto& track : state->tracks) {
+      if (track.mode == PlaybackMode::stopped && track.queue.liveAction != LiveQueueAction::none)
+        track.queue.mode = PlaybackMode::none;
+      track.queue.liveAction = LiveQueueAction::none;
+    }
 }
 
 void playbackSetStopRange(PlaybackState* state, StopRange range) {
@@ -1623,7 +2161,8 @@ void playbackStartSong(PlaybackState* state, int songRow, int chainRow, int loop
   for (int trackIdx = 0; trackIdx < p->tracksCount; trackIdx++) {
     PlaybackTrackState* track = &state->tracks[trackIdx];
 
-    if (p->song[songRow][trackIdx] != EMPTY_VALUE_16 && p->chains[p->song[songRow][trackIdx]].rows[chainRow].phrase != EMPTY_VALUE_16) {
+    if (p->song[songRow][trackIdx] != EMPTY_VALUE_16 &&
+        playbackResolvePhraseAt(p, songRow, trackIdx, chainRow) != EMPTY_VALUE_16) {
       track->queue.mode = PlaybackMode::song;
       track->queue.songRow = songRow;
       track->queue.chainRow = chainRow;
@@ -1646,7 +2185,9 @@ void playbackStartChain(PlaybackState* state, int trackIdx, int songRow, int cha
   Project* p = state->p;
   PlaybackTrackState* track = &state->tracks[trackIdx];
 
-  if (p->chains[p->song[songRow][trackIdx]].rows[chainRow].phrase != EMPTY_VALUE_16) {
+  // In simplified view the song cell is a pattern and chainRow is the bar
+  // index; in classic it is a chain and chainRow the chain row.
+  if (playbackResolvePhraseAt(p, songRow, trackIdx, chainRow) != EMPTY_VALUE_16) {
     track->queue.mode = PlaybackMode::chain;
     track->queue.songRow = songRow;
     track->queue.chainRow = chainRow;
@@ -1707,8 +2248,9 @@ void playbackQueuePhrase(PlaybackState* state, int trackIdx, int songRow, int ch
 
 static int liveChainValid(const PlaybackState* state, int trackIdx, int songRow) {
   if (trackIdx < 0 || trackIdx >= state->p->tracksCount || songRow < 0 || songRow >= PROJECT_MAX_LENGTH) return 0;
-  int chain = state->p->song[songRow][trackIdx];
-  return chain != EMPTY_VALUE_16 && state->p->chains[chain].rows[0].phrase != EMPTY_VALUE_16;
+  if (state->p->song[songRow][trackIdx] == EMPTY_VALUE_16) return 0;
+  // const-cast-free: resolvers only read the project.
+  return playbackResolvePhraseAt(const_cast<Project*>(state->p), songRow, trackIdx, 0) != EMPTY_VALUE_16;
 }
 
 float playbackVolumeGain(const PlaybackState* state, const PlaybackTrackState* track) {
@@ -1723,6 +2265,15 @@ float playbackVolumeGain(const PlaybackState* state, const PlaybackTrackState* t
   return gain;
 }
 
+static int firstActiveLiveReference(const PlaybackState* state) {
+  for (int i = 0; i < state->p->tracksCount; ++i) {
+    const auto mode = state->tracks[i].mode;
+    if (mode == PlaybackMode::song || mode == PlaybackMode::chain ||
+        mode == PlaybackMode::phrase || mode == PlaybackMode::live) return i;
+  }
+  return -1;
+}
+
 void playbackStartLiveChain(PlaybackState* state, int trackIdx, int songRow) {
   if (!liveChainValid(state, trackIdx, songRow)) return;
   PlaybackTrackState* track = &state->tracks[trackIdx];
@@ -1734,14 +2285,22 @@ void playbackStartLiveChain(PlaybackState* state, int trackIdx, int songRow) {
   track->queue.chainRow = 0;
   track->queue.phraseRow = 0;
   track->queue.loop = 1;
-  track->queue.liveAction = LiveQueueAction::none;
+  track->queue.liveReference = firstActiveLiveReference(state);
+  track->queue.liveAction = track->queue.liveReference < 0 ? LiveQueueAction::none : LiveQueueAction::normal;
 }
 
 void playbackQueueLiveChain(PlaybackState* state, int trackIdx, int songRow, int urgent) {
   if (trackIdx < 0 || trackIdx >= state->p->tracksCount || state->loopRange.enabled) return;
   PlaybackTrackState* track = &state->tracks[trackIdx];
   if (track->mode == PlaybackMode::stopped) {
-    if (songRow >= 0) playbackStartLiveChain(state, trackIdx, songRow);
+    if (songRow >= 0) {
+      playbackStartLiveChain(state, trackIdx, songRow);
+      if (urgent && track->queue.liveAction != LiveQueueAction::none)
+        track->queue.liveAction = LiveQueueAction::urgent;
+    } else {
+      track->queue.mode = PlaybackMode::none;
+      track->queue.liveAction = LiveQueueAction::none;
+    }
     return;
   }
   int stop = songRow < 0 || state->p->song[songRow][trackIdx] == EMPTY_VALUE_16;
@@ -1772,6 +2331,78 @@ void playbackPreviewNote(PlaybackState* state, int trackIdx, uint8_t note, uint8
   playbackStartPhraseRow(state, trackIdx, &phraseRow);
 }
 
+void playbackMidiInput(PlaybackState* state, int trackIdx, uint8_t note, uint8_t instrument, uint8_t velocity) {
+  if (trackIdx < 0 || trackIdx >= state->p->tracksCount) return;
+  auto& track = state->tracks[trackIdx];
+  if (!velocity) {
+    if (track.midiHeld) track.midiPending = 2;
+    return;
+  }
+  if (note >= state->p->pitchTable.length || instrument >= PROJECT_MAX_INSTRUMENTS ||
+      state->p->instruments[instrument].type == InstrumentType::none) return;
+  if (track.mode == PlaybackMode::stopped && track.queue.mode == PlaybackMode::none)
+    playbackPreviewNote(state, trackIdx, note, instrument);
+  track.midiHeld = 1;
+  track.midiPending = 1;
+  track.midiPitch = note;
+  track.midiInstrument = instrument;
+  track.midiVelocity = velocity;
+}
+
+static void applyMidiInput(PlaybackState* state, int trackIdx) {
+  auto& track = state->tracks[trackIdx];
+  if (!track.midiPending) return;
+  uint8_t pending = track.midiPending;
+  track.midiPending = 0;
+  track.midiHeld = 0;
+  if (pending == 2) {
+    handleNoteOff(state, trackIdx);
+    return;
+  }
+  PhraseRow row{};
+  row.note = track.midiPitch;
+  row.instrument = track.midiInstrument;
+  row.volume = track.midiVelocity;
+  for (auto& fx : row.fx) fx = {FX_ID_EMPTY, 0};
+  readPhraseRowDirect(state, trackIdx, &row, 0, 1);
+  track.midiHeld = 1;
+}
+
+static void applyQueuedTrack(PlaybackState* state, int trackIdx) {
+  auto& track = state->tracks[trackIdx];
+  track.mode = track.queue.mode;
+  track.songRow = track.queue.songRow;
+  track.chainRow = track.queue.chainRow;
+  track.phraseRow = track.queue.phraseRow;
+  track.loop = track.queue.loop;
+  track.queue.mode = PlaybackMode::none;
+  track.queue.liveAction = LiveQueueAction::none;
+  restartStructuralLFOs(state, trackIdx, track.mode != PlaybackMode::phraseRow,
+                        track.mode == PlaybackMode::song || track.mode == PlaybackMode::chain);
+  skipZeroGrooveRows(state, trackIdx);
+  readPhraseRow(state, trackIdx, 0);
+}
+
+uint8_t playbackApplyPendingMidiInput(PlaybackState* state) {
+  uint8_t changed = 0;
+  int chipIdx = 0, nextChipTrack = projectGetChipTracks(state->p, 0);
+  for (int t = 0; t < state->p->tracksCount; ++t) {
+    if (t >= nextChipTrack) {
+      ++chipIdx;
+      nextChipTrack += projectGetChipTracks(state->p, chipIdx);
+    }
+    auto& track = state->tracks[t];
+    if (!track.midiPending) continue;
+    if (track.mode == PlaybackMode::stopped && track.queue.mode == PlaybackMode::phraseRow)
+      applyQueuedTrack(state, t);
+    applyMidiInput(state, t);
+    nextFrame(state, t, chipIdx, false);
+    syncLayerTracks(state, t, false);
+    changed |= 1u << t;
+  }
+  return changed;
+}
+
 void playbackStop(PlaybackState* state) {
   for (auto& track : state->tracks) {
     memset(&track.inserts, 0, sizeof(track.inserts));
@@ -1799,6 +2430,12 @@ int playbackNextFrame(ChipNomadState* chipNomadState) {
   Project* p = &chipNomadState->project;
   int hasActiveTracks = 0;
   state->scaleFXCommandSeen = 0;
+  state->phraseBoundaryMask = state->chainBoundaryMask = 0;
+  uint8_t waitingTracks = 0;
+  for (int i = 0; i < state->p->tracksCount; ++i)
+    if (state->tracks[i].mode == PlaybackMode::stopped &&
+        state->tracks[i].queue.liveAction != LiveQueueAction::none)
+      waitingTracks |= 1u << i;
 
   int chipIdx = 0;
   int chipTracksCount = projectGetChipTracks(p, chipIdx);
@@ -1814,27 +2451,16 @@ int playbackNextFrame(ChipNomadState* chipNomadState) {
     }
 
     PlaybackTrackState* track = &state->tracks[trackIdx];
+    if (track->frameCounter < INT_MAX) ++track->frameCounter;
 
     // Check queued play event for stopped track or when a track is in phrase row playback mode
-    if ((track->mode == PlaybackMode::stopped && track->queue.mode != PlaybackMode::none) ||
+    if ((track->mode == PlaybackMode::stopped && track->queue.mode != PlaybackMode::none &&
+         !(waitingTracks & (1u << trackIdx))) ||
     (track->mode == PlaybackMode::phraseRow && track->queue.mode == PlaybackMode::phraseRow)) {
-      track->mode = track->queue.mode;
-      track->songRow = track->queue.songRow;
-      track->chainRow = track->queue.chainRow;
-      track->phraseRow = track->queue.phraseRow;
-      track->loop = track->queue.loop;
-
-      // Consume queued event
-      track->queue.mode = PlaybackMode::none;
-      track->queue.liveAction = LiveQueueAction::none;
-
-      restartStructuralLFOs(state, trackIdx, track->mode != PlaybackMode::phraseRow,
-                            track->mode == PlaybackMode::song || track->mode == PlaybackMode::chain);
-      skipZeroGrooveRows(state, trackIdx);
-      readPhraseRow(state, trackIdx, 0);
+      applyQueuedTrack(state, trackIdx);
     }
     // Advance further in the track
-    else {
+    else if (!(waitingTracks & (1u << trackIdx))) {
       tableProgress(state, trackIdx, &track->note.instrumentTable);
       tableProgress(state, trackIdx, &track->note.auxTable);
 
@@ -1847,20 +2473,17 @@ int playbackNextFrame(ChipNomadState* chipNomadState) {
           resetTrack(state, trackIdx);
         } else {
           uint8_t ratio = track->speedRatio;
-          uint32_t threshold;
+          uint32_t threshold = phraseStepThreshold(p, track);
           if (p->signedTrackSpeed) {
             int speed = (int8_t)ratio;
             if (speed >= 0) {
               track->speedPhase += speed + 1; // 00=x1, 01=x2, ...
-              threshold = grooveValue;
             } else {
               track->speedPhase += 1;
-              threshold = (uint32_t)grooveValue * (1 - speed); // FF=/2, FE=/3, ...
             }
           } else {
             ratio = ratio <= 0x10 ? ratio : 9;
             track->speedPhase += speedNumerator[ratio];
-            threshold = (uint32_t)grooveValue * speedDenominator[ratio];
           }
 
           if (track->speedPhase >= threshold) {
@@ -1881,6 +2504,7 @@ int playbackNextFrame(ChipNomadState* chipNomadState) {
       }
     }
 
+    applyMidiInput(state, trackIdx);
     nextFrame(state, trackIdx, chipIdx);
     syncLayerTracks(state, trackIdx);
 
@@ -1892,11 +2516,43 @@ int playbackNextFrame(ChipNomadState* chipNomadState) {
     }
   }
 
+  // Service waiting launches after every clock track has advanced, so track
+  // order cannot shift a grouped launch by one tick.
+  uint8_t readyTracks = 0;
+  for (int trackIdx = 0; trackIdx < state->p->tracksCount; ++trackIdx) {
+    if (!(waitingTracks & (1u << trackIdx))) continue;
+    auto& track = state->tracks[trackIdx];
+    int reference = track.queue.liveReference;
+    const uint8_t boundary = track.queue.liveAction == LiveQueueAction::urgent
+      ? state->phraseBoundaryMask : state->chainBoundaryMask;
+    if (reference < 0 || reference >= state->p->tracksCount ||
+        (state->tracks[reference].mode == PlaybackMode::stopped &&
+         !(boundary & (1u << reference))))
+      reference = firstActiveLiveReference(state);
+    track.queue.liveReference = reference;
+    if (reference >= 0 && !(boundary & (1u << reference))) continue;
+    readyTracks |= 1u << trackIdx;
+  }
+  for (int trackIdx = 0; trackIdx < state->p->tracksCount; ++trackIdx) {
+    if (!(readyTracks & (1u << trackIdx))) continue;
+    applyLiveQueue(state, trackIdx);
+    restartStructuralLFOs(state, trackIdx, 1, 1);
+    skipZeroGrooveRows(state, trackIdx);
+    readPhraseRow(state, trackIdx, 0);
+    int ownerChip = 0, end = projectGetChipTracks(p, 0);
+    while (trackIdx >= end && ownerChip + 1 < p->chipsCount)
+      end += projectGetChipTracks(p, ++ownerChip);
+    nextFrame(state, trackIdx, ownerChip);
+    syncLayerTracks(state, trackIdx);
+    hasActiveTracks = 1;
+  }
+
   // Output registers for all chips
   for (int chipIdx = 0; chipIdx < p->chipsCount; chipIdx++) {
     outputRegistersAY(chipNomadState, chipIdx * projectGetChipTracks(p, chipIdx), chipIdx);
   }
   for (int trackIdx = 0; trackIdx < p->tracksCount; ++trackIdx) {
+    if (!(state->layerTrackMask & (1u << trackIdx))) continue;
     for (int lane = 0; lane < INSTRUMENT_LAYER_COUNT; ++lane) {
       const int owner = PROJECT_MAX_TRACKS + trackIdx * INSTRUMENT_LAYER_COUNT + lane;
       PlaybackTrackState& child = state->layerTracks[trackIdx][lane];

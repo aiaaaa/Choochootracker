@@ -39,11 +39,13 @@ enum class InstrumentType : uint8_t {
   GenesisFM = 25,
   ArcadeFM = 26,
   SID = 27,
-  SQ80ESQ = 28, // Reserved even in builds without the experimental engine.
+  SoundFont = 28,
   Monk = 29,
-  SoundFont = 30, // Preserve installed SQ80 and Monk song identities.
-  AudioIn = 31,
-  Layer = 32,
+  AudioIn = 30,
+  Layer = 31,
+  DigiSophie = 32,
+  Bass808 = 33,
+  SQ80ESQ = 34, // Personal experiment follows the upstream catalogue.
   totalCount,
 };
 
@@ -84,8 +86,23 @@ enum class ModulationType : uint8_t {
   StickRate = 7,
   SlowLFO = 8,
   Sequence = 9,
+  Audio = 10,
   totalCount,
 };
+
+inline float modulationAudioTimeSeconds(uint8_t value) {
+  return value * value / 65025.0f;
+}
+
+enum class AudioModulationMode : uint8_t {
+  envelope, wave, amplitude, ring,
+  diode = 6, fold, bitXor, comparator, vocoder, totalCount
+};
+inline bool audioModulationModeValid(uint8_t mode) {
+  // IDs 4/5 belonged to removed experimental oscillator FM/PM modes.
+  return mode <= 3 || (mode >= 6 && mode < (uint8_t)AudioModulationMode::totalCount);
+}
+const char* audioModulationModeName(AudioModulationMode mode);
 
 enum class SequenceSource : uint8_t {
   pitch = 0,
@@ -145,6 +162,11 @@ struct Modulation {
   uint8_t p4; // ADSR: R, AHD: -, LFO: -, Sequence Trance Gate: Rate/Length
   uint8_t p5; // LFO/SLFO/FLFO Wavetable, Sequence Trance Gate: Trigger/Accents
 };
+
+inline AudioModulationMode audioModulationMode(const Modulation& mod) {
+  return static_cast<AudioModulationMode>(audioModulationModeValid(mod.p5) ? mod.p5 : 0);
+}
+bool audioModulationModeSupported(InstrumentType type, AudioModulationMode mode);
 
 uint8_t sequenceGatePattern(const Modulation* modulation);
 uint8_t sequenceGateRate(const Modulation* modulation);
@@ -320,6 +342,9 @@ struct InstrumentAChChid {
 
 enum class DrumSynthEngine : uint8_t { kick, snare, hat, clap, tom, rim, fm, noise, cowbell, cymbal, shaker, clave, totalCount };
 
+int drumSynthClapSlaps(uint8_t control);
+uint8_t drumSynthClapSlapsControl(int slaps);
+
 struct InstrumentDrumSynth : InstrumentVoicePostSettings {
   DrumSynthEngine engine;
   uint8_t decay;
@@ -328,6 +353,23 @@ struct InstrumentDrumSynth : InstrumentVoicePostSettings {
   uint8_t noise;
   uint8_t fm;
   uint8_t drive;
+};
+
+// Modern "808" sustained bass synthesizer.  Not a TR-808 kick-drum
+// recreation: this is a tuned sub-bass synth voice in the spirit of
+// modern trap / hip-hop 808 bass (sustained, pitch-tracking, glideable).
+// Inherits InstrumentVoicePostSettings so the same multimode filter +
+// ADSR + envelope-shape bytes that every other synth instrument uses
+// drive the shared VoicePostProcessor the editor already knows how to
+// render.  Voice: Bass808Voice in synth/bass808_voice.h.
+enum class Bass808Waveform : uint8_t { sine = 0, triangle = 1, saw = 2, square = 3, totalCount };
+struct InstrumentBass808 : InstrumentVoicePostSettings {
+  uint8_t waveform;     // Bass808Waveform: 0=sine, 1=tri, 2=saw, 3=square
+  uint8_t subWaveform;   // 0 = off, 1..4 picker (1=sine, 2=tri, 3=saw, 4=square)
+  uint8_t subLevel;     // 0..255 sub-oscillator mix level
+  uint8_t drive;        // 0..255 tanh waveshaper drive
+  uint8_t glide;        // 0..255 default portamento time (per-row override via fxGLD)
+  uint8_t envelopeMode; // 0: TRIG (fixed shape per note), 2: VCA ADSR (1 loads as legacy VCA)
 };
 
 // Multi Modulation Engine: two internal oscillators coupled by a selectable
@@ -360,6 +402,7 @@ struct InstrumentSintered : InstrumentVoicePostSettings {
   uint8_t b;
   uint8_t motion;
   uint8_t c;
+  uint8_t gate;
 };
 
 struct InstrumentPlaits : InstrumentVoicePostSettings {
@@ -593,6 +636,7 @@ union InstrumentChipData {
   InstrumentMidi midi;
   InstrumentVoicePostSettings audioIn;
   InstrumentLayer layer;
+  InstrumentBass808 bass808;
 };
 
 // A project has a pool of three-band EQs, and an instrument can use one of
@@ -640,7 +684,7 @@ struct InstrumentFunctions {
 // This is metadata, not an audio abstraction: renderers keep their typed
 // paths while screens, validation and motion routing share this one catalogue.
 enum class InstrumentCategory : uint8_t { none, chip, sample, synth, drums, utility, fm };
-enum class InstrumentScreenKind : uint8_t { none, ay1, ay2, aySample, braids, sample, scwf, byowtbl, plaits, achchid, drumSynth, mme, sintered, midi, opll, opl, simpleChip, dx7, sq80, monk, soundfont, audioIn, layer };
+enum class InstrumentScreenKind : uint8_t { none, ay1, ay2, aySample, braids, sample, scwf, byowtbl, plaits, achchid, drumSynth, mme, sintered, midi, opll, opl, simpleChip, dx7, sq80, monk, soundfont, audioIn, layer, bass808 };
 enum class InstrumentMotionValue : uint8_t { raw, speed, cutoff };
 
 static constexpr FXId instrumentNoFX = FX_ID_EMPTY;
@@ -667,6 +711,7 @@ struct InstrumentModDestination {
   FXId fx;                    // Lane FX identifier, or instrumentNoFX.
   uint16_t range;             // Native modulation range.
   InstrumentMotionValue value;
+  uint8_t order = 0;          // Logical control order when legacy IDs differ.
 };
 
 struct InstrumentFX {
@@ -699,6 +744,7 @@ int instrumentFXAvailableForInstrument(const Instrument* instrument, FXId fx);
 int instrumentFXAvailableInProject(const Project* project, uint8_t instrument, FXId fx);
 int instrumentModDestinationAvailable(const Instrument* instrument, int destination);
 int drumSynthMacroUsed(DrumSynthEngine engine, int macro);
+const char* digiSophieModelName(int model);
 InstrumentVoicePostSettings* instrumentVoicePostSettings(Instrument* instrument);
 InstrumentFMAmp* instrumentFMAmpSettings(Instrument* instrument);
 InstrumentFMTone* instrumentFMToneSettings(Instrument* instrument);
@@ -715,6 +761,8 @@ int instrumentGenericModDestination(InstrumentType type, int destination);
 int modulationIsLiveStick(ModulationType type);
 int modulationIsAdditive(ModulationType type);
 int modulationSequenceDestinationAllowed(const Instrument* instrument, const Modulation* modulation, int destination);
+// Returns the number of destinations approximated or disabled.
+int instrumentTransferModulations(const Instrument* source, Instrument* target);
 
 enum GenericModDestination {
   genericModReverbSend = 0,

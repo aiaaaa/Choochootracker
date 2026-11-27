@@ -1,12 +1,23 @@
 #include "corelib_mainloop.h"
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <SDL2/SDL.h>
 #include "corelib_gfx.h"
 #include "corelib_keymap.h"
 #include "corelib_input.h"
 #include "../../src/corelib/corelib_assets.h"
 #include "../../src/common.h"
+#ifdef SNDSTATION_BUILD
+#include "sndstation_display.h"
+#include "sndstation_volume.h"
+#endif
+#ifdef PORTMASTER_BUILD
+#include "nextui_power.h"
+#include <errno.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #ifdef ANDROID_BUILD
 #include "../android/extra_buttons_android.h"
 extern void androidPerformTouchHaptic(void);
@@ -23,6 +34,14 @@ extern void androidPerformTouchHaptic(void);
 
 static int requestedFps = FPS;
 static int frameTimeUs;
+#ifdef PORTMASTER_BUILD
+static void releaseConsoleSource(void (*onEvent)(MainLoopEventData), InputDeviceType source) {
+  MainLoopEventData event{};
+  event.type = MainLoopEvent::inputSourceReleased;
+  event.data.value = static_cast<int>(source);
+  onEvent(event);
+}
+#endif
 
 void mainLoopSetTargetFps(int fps) {
 #if defined(PORTMASTER_BUILD) || defined(MIYOOPORTS_BUILD)
@@ -33,11 +52,87 @@ void mainLoopSetTargetFps(int fps) {
 }
 int mainLoopGetTargetFps(void) { return requestedFps; }
 int mainLoopGetFrameTimeUs(void) { return frameTimeUs; }
+#ifdef PORTMASTER_BUILD
+uint32_t mainLoopGetTicks(void) { return SDL_GetTicks(); }
+#endif
+
+#ifdef PORTMASTER_BUILD
+static void nextuiSuspend(void (*onEvent)(MainLoopEventData)) {
+  const char* systemPath = getenv("SYSTEM_PATH");
+  char suspendPath[PATH_LENGTH];
+  if (!systemPath || snprintf(suspendPath, sizeof(suspendPath), "%s/bin/suspend", systemPath) >= (int)sizeof(suspendPath) ||
+      access(suspendPath, X_OK) != 0) {
+    SDL_Log("CCT suspend unavailable: NextUI suspend helper not found");
+    return;
+  }
+
+  onEvent({MainLoopEvent::sleep, {0}});
+  sync();
+  // The helper owns NextUI's sleep/resume hooks, Wi-Fi, Bluetooth and the
+  // kernel suspend request. Only exec/_exit run in the child of this SDL app.
+  const pid_t child = fork();
+  int status = -1;
+  if (child == 0) {
+    execl(suspendPath, suspendPath, (char*)NULL);
+    _exit(127);
+  }
+  if (child > 0) {
+    pid_t result;
+    do { result = waitpid(child, &status, 0); } while (result < 0 && errno == EINTR);
+    if (result < 0) status = -1;
+  }
+  SDL_Log("CCT NextUI suspend returned: %d", status);
+
+  // Restore the UI/audio even if the platform refused to enter suspend.
+  onEvent({MainLoopEvent::wake, {0}});
+  gfxHandleRenderReset();
+  onEvent({MainLoopEvent::fullRedraw, {0}});
+}
+#endif
 
 #ifdef GAMEPAD_SUPPORT
 // Gamepad support
-static SDL_GameController* gameController = NULL;
+// All mapped controllers share the CCT key mapping. Consoles keep one: their
+// built-in pad and keyboard bridge would otherwise duplicate inputs.
+#if defined(PORTMASTER_BUILD) || defined(MIYOOPORTS_BUILD)
+static const int maxGameControllers = 1;
+#else
+static const int maxGameControllers = 4;
+#endif
+static SDL_GameController* gameControllers[maxGameControllers] = {};
 static int gamepadTriggerDown[2] = {};
+
+static int hasGameController(void) {
+  for (int i = 0; i < maxGameControllers; ++i)
+    if (gameControllers[i]) return 1;
+  return 0;
+}
+
+static int gameControllerSlot(SDL_JoystickID id) {
+  for (int i = 0; i < maxGameControllers; ++i)
+    if (gameControllers[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gameControllers[i])) == id) return i;
+  return -1;
+}
+
+static void closeGameController(int slot) {
+  SDL_GameControllerClose(gameControllers[slot]);
+  gameControllers[slot] = NULL;
+}
+
+static void closeGameControllers(void) {
+  for (int i = 0; i < maxGameControllers; ++i)
+    if (gameControllers[i]) closeGameController(i);
+}
+
+static void openGameControllers(void) {
+  for (int i = 0; i < SDL_NumJoysticks(); i++) {
+    if (!SDL_IsGameController(i) || gameControllerSlot(SDL_JoystickGetDeviceInstanceID(i)) >= 0) continue;
+    int slot = 0;
+    while (slot < maxGameControllers && gameControllers[slot]) ++slot;
+    if (slot == maxGameControllers) return;
+    gameControllers[slot] = SDL_GameControllerOpen(i);
+  }
+}
 
 // Fallback for pads SDL has no controller mapping for (cheap generic USB
 // SNES-style pads): use the raw joystick, mapped onto controller buttons so
@@ -70,11 +165,16 @@ static void closeFallbackJoystick(void) {
   if (!fallbackJoystick) return;
   SDL_JoystickClose(fallbackJoystick);
   fallbackJoystick = NULL;
-  for (int i = 0; i < 4; ++i) fallbackAxisDir[i] = fallbackHatDir[i] = 0;
+  for (int i = 0; i < 4; ++i) {
+    fallbackAxisDir[i] = fallbackHatDir[i] = 0;
+#ifdef PORTMASTER_BUILD
+    fallbackSentDir[i] = 0;
+#endif
+  }
 }
 
 static void openFallbackJoystick(void) {
-  if (fallbackJoystick || gameController) return;
+  if (fallbackJoystick || hasGameController()) return;
   for (int i = 0; i < SDL_NumJoysticks(); i++) {
     if (SDL_IsGameController(i)) continue;
     SDL_Joystick* candidate = SDL_JoystickOpen(i);
@@ -112,12 +212,7 @@ static void fallbackSendDpad(void (*onEvent)(MainLoopEventData)) {
 }
 
 static void initGamepad(void) {
-  for (int i = 0; i < SDL_NumJoysticks(); i++) {
-    if (SDL_IsGameController(i)) {
-      gameController = SDL_GameControllerOpen(i);
-      if (gameController) break;
-    }
-  }
+  openGameControllers();
   openFallbackJoystick();
 }
 #endif
@@ -201,12 +296,20 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
   int menu = 0;
   MainLoopEventData eventData;
 
-#ifdef MOBILE_LIFECYCLE
+#ifdef PORTMASTER_BUILD
+  const char* nextui = getenv("CCT_NEXTUI");
+  const bool nextuiPowerEnabled = nextui && strcmp(nextui, "1") == 0;
+  NextUIPowerButton nextuiPower;
+#endif
+
+#if defined(MOBILE_LIFECYCLE) || defined(SNDSTATION_BUILD)
   int wakeRedrawFrames = 0;
 #endif
 
   // Initialize bundled assets
+#if !defined(MACOS_BUILD) && !defined(SNDSTATION_BUILD)
   assetsInit();
+#endif
 
 #ifdef TOUCH_INPUT
   struct FingerButton {
@@ -265,6 +368,9 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
     *x = (int)(finger.x * width);
     *y = (int)(finger.y * height);
 #endif
+#ifdef SNDSTATION_BUILD
+    gfxMapSNDStationInput(x, y);
+#endif
   };
   auto sendTouch = [&](MainLoopEvent type, int col, int row, int direction) {
     eventData.type = type;
@@ -305,12 +411,33 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
   initGamepad();
 #endif
 
+#ifdef SNDSTATION_BUILD
+  sndstationVolumeStart();
+  const bool profile = getenv("CCT_SNDSTATION_PROFILE") != nullptr;
+  uint32_t profileStart = SDL_GetTicks();
+  uint64_t profileDraw = 0, profilePresent = 0, profileMax = 0;
+  unsigned profileFrames = 0;
+#endif
   while (1) {
+#ifdef SNDSTATION_BUILD
+    sndstationVolumePoll();
+    if (sndstationVolumeExitRequested()) {
+      eventData.type = MainLoopEvent::exit;
+      eventData.data.value = 0;
+      onEvent(eventData);
+#ifdef GAMEPAD_SUPPORT
+      closeGameControllers();
+      closeFallbackJoystick();
+#endif
+      sndstationVolumeStop();
+      return;
+    }
+#endif
 #if defined(TOUCH_INPUT) && defined(GAMEPAD_SUPPORT)
     {
       // The virtual pad hides only if the user asked for it (Settings >
       // Controls) and a gamepad is connected.
-      int wanted = !(appSettings.hideTouchPadWithGamepad && (gameController || fallbackJoystick));
+      int wanted = !(appSettings.hideTouchPadWithGamepad && (hasGameController() || fallbackJoystick));
       if (wanted != vpadEnabled) {
         if (!wanted) releaseFingers();
         vpadEnabled = wanted;
@@ -321,6 +448,27 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
 
     while (SDL_PollEvent(&event)) {
       interactionUntil = SDL_GetTicks() + 250;
+#ifdef SNDSTATION_BUILD
+      if (sndstationVolumeHandlesButtons() &&
+          (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) &&
+          (event.key.keysym.scancode == SDL_SCANCODE_VOLUMEUP ||
+           event.key.keysym.scancode == SDL_SCANCODE_VOLUMEDOWN)) continue;
+#endif
+#ifdef PORTMASTER_BUILD
+      if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+        releaseConsoleSource(onEvent, InputDeviceType::keyboard);
+        releaseConsoleSource(onEvent, InputDeviceType::gamepad);
+        menu = 0;
+      }
+      if (nextuiPowerEnabled && (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) &&
+          event.key.keysym.scancode == SDL_SCANCODE_POWER) {
+        if (nextuiPower.update(event.type == SDL_KEYDOWN, SDL_GetTicks(), event.key.repeat != 0)) {
+          nextuiSuspend(onEvent);
+          nextuiPower.onResume(SDL_GetTicks());
+        }
+        continue;
+      }
+#endif
       // The Menu+X quit combo mirrors a physical button chord on handhelds
       // without an easy way back to a Quit menu item (PortMaster/consoles).
       // On desktop, Menu/X happen to be bound to Ctrl/S, which makes Ctrl+S
@@ -337,21 +485,18 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
         eventData.data.value = 0;
         onEvent(eventData);
 #ifdef GAMEPAD_SUPPORT
-        if (gameController) {
-          SDL_GameControllerClose(gameController);
-          gameController = NULL;
-        }
+        closeGameControllers();
         closeFallbackJoystick();
+#endif
+#ifdef SNDSTATION_BUILD
+        sndstationVolumeStop();
 #endif
         return;
       }
-#ifdef MOBILE_LIFECYCLE
+#if defined(MOBILE_LIFECYCLE) || defined(SNDSTATION_BUILD)
       else if (event.type == SDL_APP_TERMINATING) {
 #ifdef GAMEPAD_SUPPORT
-        if (gameController) {
-          SDL_GameControllerClose(gameController);
-          gameController = NULL;
-        }
+        closeGameControllers();
         closeFallbackJoystick();
 #endif
       }
@@ -374,13 +519,9 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
         onEvent(eventData);
         wakeRedrawFrames = FPS;
 #ifdef GAMEPAD_SUPPORT
-        if (gameController && !SDL_GameControllerGetAttached(gameController)) {
-          SDL_GameControllerClose(gameController);
-          gameController = NULL;
-        }
-        if (!gameController) {
-          initGamepad();
-        }
+        for (int i = 0; i < maxGameControllers; ++i)
+          if (gameControllers[i] && !SDL_GameControllerGetAttached(gameControllers[i])) closeGameController(i);
+        initGamepad();
 #endif
       }
       else if (event.type == SDL_RENDER_TARGETS_RESET || event.type == SDL_RENDER_DEVICE_RESET) {
@@ -451,28 +592,33 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
       }
 #ifdef GAMEPAD_SUPPORT
       if (event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONUP) {
+#ifdef PORTMASTER_BUILD
+        if (gameControllerSlot(event.cbutton.which) < 0) continue;
+#endif
         eventData.type = event.type == SDL_CONTROLLERBUTTONDOWN ? MainLoopEvent::keyDown : MainLoopEvent::keyUp;
         eventData.data.input = (InputCode){InputDeviceType::gamepad, event.cbutton.button};
         onEvent(eventData);
       }
       else if (event.type == SDL_CONTROLLERDEVICEADDED) {
-        if (!gameController) {
-          for (int i = 0; i < SDL_NumJoysticks(); i++) {
-            if (SDL_IsGameController(i)) {
-              gameController = SDL_GameControllerOpen(i);
-              if (gameController) break;
-            }
-          }
+        openGameControllers();
+#ifdef PORTMASTER_BUILD
+        if (fallbackJoystick && hasGameController()) {
+          releaseConsoleSource(onEvent, InputDeviceType::gamepad);
+          closeFallbackJoystick();
         }
+#endif
       }
       else if (event.type == SDL_JOYDEVICEADDED) {
         // Controllers get SDL_CONTROLLERDEVICEADDED instead; this catches the rest.
-        if (!gameController && !fallbackJoystick) {
+        if (!hasGameController() && !fallbackJoystick) {
           openFallbackJoystick();
         }
       }
       else if (event.type == SDL_JOYDEVICEREMOVED) {
         if (fallbackJoystick && event.jdevice.which == SDL_JoystickInstanceID(fallbackJoystick)) {
+#ifdef PORTMASTER_BUILD
+          releaseConsoleSource(onEvent, InputDeviceType::gamepad);
+#endif
           closeFallbackJoystick();
           fallbackSendDpad(onEvent);
         }
@@ -515,9 +661,13 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
         fallbackSendDpad(onEvent);
       }
       else if (event.type == SDL_CONTROLLERDEVICEREMOVED) {
-        if (gameController && event.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gameController))) {
-          SDL_GameControllerClose(gameController);
-          gameController = NULL;
+        int slot = gameControllerSlot(event.cdevice.which);
+        if (slot >= 0) {
+#ifdef PORTMASTER_BUILD
+          releaseConsoleSource(onEvent, InputDeviceType::gamepad);
+          gamepadTriggerDown[0] = gamepadTriggerDown[1] = 0;
+#endif
+          closeGameController(slot);
           // A raw pad may have remained connected while the mapped controller
           // was active, so no new device-added event will arrive for it.
           openFallbackJoystick();
@@ -581,6 +731,10 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
           int dy = y - gesture.startY;
           int width, height;
           gfxGetPhysicalSize(&width, &height);
+#ifdef SNDSTATION_BUILD
+          width = 640;
+          height = 360;
+#endif
           int threshold = (width < height ? width : height) / 24;
           if (!gesture.moved && (abs(x - gesture.startX) >= threshold || abs(y - gesture.startY) >= threshold)) {
             int direction = abs(dx) >= abs(dy) ? (dx < 0 ? keyLeft : keyRight) :
@@ -593,6 +747,10 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
           // user may cross labels or leave the original cell while adjusting.
           int width, height;
           gfxGetPhysicalSize(&width, &height);
+#ifdef SNDSTATION_BUILD
+          width = 640;
+          height = 360;
+#endif
           int stepPixels = (width < height ? width : height) / 20;
           if (stepPixels < 24) stepPixels = 24;
           int delta = x - gesture.lastAdjustX;
@@ -607,6 +765,10 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
           } else {
             int width, height;
             gfxGetPhysicalSize(&width, &height);
+#ifdef SNDSTATION_BUILD
+            width = 640;
+            height = 360;
+#endif
             int threshold = (width < height ? width : height) / 24;
             if (abs(x - gesture.startX) >= threshold || abs(y - gesture.startY) >= threshold)
               gesture.moved = 1;
@@ -654,7 +816,19 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
       // with fingers, or a two-finger shortcut can lose one held button.
 #ifndef ANDROID_BUILD
       else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
-        int buttonIndex = getTouchButton(event.button.x, event.button.y);
+        int x = event.button.x, y = event.button.y;
+#ifdef SNDSTATION_BUILD
+        int windowW = 0, windowH = 0, outputW = 0, outputH = 0;
+        SDL_Window* eventWindow = SDL_GetWindowFromID(event.button.windowID);
+        if (eventWindow) SDL_GetWindowSize(eventWindow, &windowW, &windowH);
+        gfxGetPhysicalSize(&outputW, &outputH);
+        if (windowW > 0 && windowH > 0) {
+          x = x * outputW / windowW;
+          y = y * outputH / windowH;
+        }
+        gfxMapSNDStationInput(&x, &y);
+#endif
+        int buttonIndex = getTouchButton(x, y);
         if (buttonIndex >= 0 && mouseTouchButton < 0) {
           mouseTouchButton = buttonIndex;
           if (buttonTouches[buttonIndex]++ == 0) {
@@ -685,13 +859,27 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
     }
 
 #ifdef GAMEPAD_SUPPORT
-    eventData.type = MainLoopEvent::gamepadAxes;
-    for (int axis = 0; axis < 4; ++axis) eventData.data.axes[axis] = 0.0f;
-    if (gameController && SDL_GameControllerGetAttached(gameController)) {
-      int triggers[] = {
-        SDL_GameControllerGetAxis(gameController, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16384,
-        SDL_GameControllerGetAxis(gameController, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16384,
+    int triggers[2] = {};
+    float axes[4] = {};
+    int attached = 0;
+    for (int i = 0; i < maxGameControllers; ++i) {
+      SDL_GameController* controller = gameControllers[i];
+      if (!controller || !SDL_GameControllerGetAttached(controller)) continue;
+      attached = 1;
+      triggers[0] |= SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16384;
+      triggers[1] |= SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16384;
+      float pad[4] = {
+        -SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY) / 32767.0f,
+        SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f,
+        -SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY) / 32767.0f,
+        SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX) / 32767.0f,
       };
+      // Keep the most deflected stick, so an idle pad cannot cancel another.
+      for (int axis = 0; axis < 4; ++axis)
+        if ((pad[axis] < 0 ? -pad[axis] : pad[axis]) > (axes[axis] < 0 ? -axes[axis] : axes[axis]))
+          axes[axis] = pad[axis];
+    }
+    if (attached) {
       for (int trigger = 0; trigger < 2; ++trigger) {
         if (triggers[trigger] != gamepadTriggerDown[trigger]) {
           eventData.type = triggers[trigger] ? MainLoopEvent::keyDown : MainLoopEvent::keyUp;
@@ -701,10 +889,7 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
         }
       }
       eventData.type = MainLoopEvent::gamepadAxes;
-      eventData.data.axes[0] = -SDL_GameControllerGetAxis(gameController, SDL_CONTROLLER_AXIS_LEFTY) / 32767.0f;
-      eventData.data.axes[1] = SDL_GameControllerGetAxis(gameController, SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f;
-      eventData.data.axes[2] = -SDL_GameControllerGetAxis(gameController, SDL_CONTROLLER_AXIS_RIGHTY) / 32767.0f;
-      eventData.data.axes[3] = SDL_GameControllerGetAxis(gameController, SDL_CONTROLLER_AXIS_RIGHTX) / 32767.0f;
+      for (int axis = 0; axis < 4; ++axis) eventData.data.axes[axis] = axes[axis];
     }
     else {
       for (int trigger = 0; trigger < 2; ++trigger) {
@@ -724,7 +909,7 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
     onEvent(eventData);
 #endif
 
-#ifdef MOBILE_LIFECYCLE
+#if defined(MOBILE_LIFECYCLE) || defined(SNDSTATION_BUILD)
     if (wakeRedrawFrames > 0) {
       eventData.type = MainLoopEvent::fullRedraw;
       eventData.data.value = 0;
@@ -737,8 +922,35 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
     eventData.data.value = 0;
     onEvent(eventData);
 
+#ifdef SNDSTATION_BUILD
+    const uint64_t drawStart = profile ? SDL_GetPerformanceCounter() : 0;
+#endif
     draw();
+#ifdef SNDSTATION_BUILD
+    const uint64_t presentStart = profile ? SDL_GetPerformanceCounter() : 0;
+#endif
     gfxUpdateScreen();
+#ifdef SNDSTATION_BUILD
+    if (profile) {
+      const uint64_t end = SDL_GetPerformanceCounter();
+      profileDraw += presentStart - drawStart;
+      profilePresent += end - presentStart;
+      const uint64_t frame = end - drawStart;
+      if (frame > profileMax) profileMax = frame;
+      ++profileFrames;
+      const uint32_t elapsed = SDL_GetTicks() - profileStart;
+      if (elapsed >= 5000) {
+        const double msPerTick = 1000.0 / SDL_GetPerformanceFrequency();
+        fprintf(stderr, "SNDStation render: %s %.1f fps draw %.2f ms present %.2f ms max %.2f ms\n",
+          gfxGetRendererType(), profileFrames * 1000.0 / elapsed,
+          profileDraw * msPerTick / profileFrames, profilePresent * msPerTick / profileFrames,
+          profileMax * msPerTick);
+        profileStart = SDL_GetTicks();
+        profileDraw = profilePresent = profileMax = 0;
+        profileFrames = 0;
+      }
+    }
+#endif
 
     busytime = SDL_GetTicks() - start;
     frameTimeUs = (int)(busytime * 1000);
@@ -749,6 +961,17 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
 #endif
     uint32_t delay = 1000 / (uint32_t)targetFps;
     if (delay > busytime) {
+#if defined(DESKTOP_BUILD) || defined(PORTMASTER_BUILD)
+      if (appSettings.midiInputDevice >= 0) {
+        while (SDL_GetTicks() - start < delay) {
+          onEvent({MainLoopEvent::midiInput, {0}});
+          const uint32_t elapsed = SDL_GetTicks() - start;
+          if (elapsed >= delay) break;
+          const uint32_t remaining = delay - elapsed;
+          SDL_Delay(remaining < 2 ? remaining : 2);
+        }
+      } else
+#endif
       SDL_Delay(delay - busytime);
     }
   }

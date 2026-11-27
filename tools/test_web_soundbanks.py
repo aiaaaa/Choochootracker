@@ -22,7 +22,7 @@ with zipfile.ZipFile(work / 'unsafe.zip', 'w') as archive:
     archive.writestr('../escaped.txt', 'must not escape')
 source = (root / 'tracker/packaging/common/projects/gm-midi-demo.cct').read_text()
 a, b = source.index('### Instrument 0'), source.index('### Instrument 1')
-instrument = source[a:b].split('- Chip data:')[0].replace('- Type: 16', '- Type: 30')
+instrument = source[a:b].split('- Chip data:')[0].replace('- Type: 16', '- Type: 28')
 instrument += '- Chip data:\n- Sound bank: tone.sf2\n- Sound preset: 0:0\n\n'
 source = source[:a] + instrument + source[b:]
 
@@ -105,7 +105,7 @@ try:
             page.screenshot(path=str(work / 'soundfont-edit.png'))
             assert page.evaluate("Module.ccall('webSaveProject','number',['string'],['/user/projects/roundtrip.cct'])") == 0
             saved = page.evaluate("FS.readFile('/user/projects/roundtrip.cct',{encoding:'utf8'})")
-            assert '- Type: 30' in saved and '- Sound bank: tone.sf2' in saved and '- Sound preset: 0:0' in saved
+            assert '- Type: 28' in saved and '- Sound bank: tone.sf2' in saved and '- Sound preset: 0:0' in saved
             assert '- Sound controls: 100 20 -1 -1 -1 -1 -1 -1 -1' in saved, saved[saved.index('### Instrument 0'):saved.index('### Instrument 1')]
             saved_instrument = saved[saved.index('### Instrument 0'):saved.index('### Instrument 1')]
             assert '- Volume: 254' in saved_instrument and '- Pan: 129' in saved_instrument, saved_instrument

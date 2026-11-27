@@ -25,7 +25,7 @@ endif
 # information, but optimize the entire application for execution speed rather
 # than binary size; the DSP sources already use the same policy.
 PORTMASTER_CFLAGS = $(filter-out -Os,$(COMMON_CFLAGS)) -O3
-CFLAGS = $(PORTMASTER_CFLAGS) $(INCLUDES) $(SDL_CFLAGS) -DPORTMASTER_BUILD -D__LINUX_ALSASEQ__ -DGAMEPAD_SUPPORT -DTOUCH_INPUT
+CFLAGS = $(PORTMASTER_CFLAGS) $(INCLUDES) $(SDL_CFLAGS) $(PLATFORM_CFLAGS) -DPORTMASTER_BUILD -D__LINUX_ALSASEQ__ -DGAMEPAD_SUPPORT -DTOUCH_INPUT
 TARGET = $(BUILD)/choochootracker.aarch64
 OUTPUT = -o $(TARGET)
 
@@ -36,7 +36,7 @@ OBJECTS := $(foreach source,$(SOURCES),$(call object_for,$(source)))
 DEPS := $(OBJECTS:.o=.d)
 
 define compile_source
-$(call object_for,$(1)): $(1) Makefile.portmaster Makefile.common Makefile.mod-lucky Makefile.native-chip-flags $(BUILD)/mod-lucky-build-config
+$(call object_for,$(1)): $(1) Makefile.portmaster Makefile.common Makefile.mod-lucky Makefile.native-chip-flags $(BUILD)/mod-lucky-build-config $(PLATFORM_MAKEFILE)
 	@mkdir -p $$(dir $$@)
 	@$(CXX) $(CFLAGS) $(call native_chip_opt_flags,$(1)) -MMD -MP -c $$< -o $$@
 endef
@@ -47,6 +47,8 @@ $(foreach source,$(SOURCES),$(eval $(call compile_source,$(source))))
 PACKAGE_ROOT = $(BUILD)/package
 PORT_DIR = $(PACKAGE_ROOT)/choochootracker
 RELEASE = ../releases/choochootracker.zip
+NEXTUI_PACKAGE_ROOT = $(BUILD)/nextui-package
+NEXTUI_RELEASE = ../releases/ChooChooTracker.pak.zip
 
 .PHONY: PortMaster
 PortMaster: $(BUILD)/choochootracker.aarch64
@@ -62,7 +64,7 @@ PortMaster-deploy: PortMaster
 	mkdir -p $(PORT_DIR)/licenses ../releases
 	cp $(BUILD)/choochootracker.aarch64 $(PORT_DIR)/
 	cp packaging/portmaster/choochootracker.gptk $(PORT_DIR)/
-	cp -r packaging/common/. $(PORT_DIR)/
+	tar -czf $(PORT_DIR)/data.tar.gz -C packaging/common .
 	cp ../docs/USER_MANUAL.md $(PORT_DIR)/
 	cp ../LICENSE $(PORT_DIR)/licenses/LICENSE.choochootracker.md
 	cp ../chipnomad_lib/external/insert_fx/LICENSE-JM-Formant $(PORT_DIR)/licenses/
@@ -75,6 +77,25 @@ endif
 	chmod +x $(PACKAGE_ROOT)/ChooChooTracker.sh $(PORT_DIR)/choochootracker.aarch64
 	sed -i "s/BUILD_DATE_PLACEHOLDER/$$(date +%Y%m%dT%H%M%S)/" $(PORT_DIR)/gameinfo.xml
 	rm -f $(BUILD)/choochootracker.zip $(RELEASE)
-	cd $(PACKAGE_ROOT) && zip -qr ../choochootracker.zip .
+	cd $(PACKAGE_ROOT) && zip -qr -n .gz ../choochootracker.zip .
 	cp $(BUILD)/choochootracker.zip $(RELEASE)
 	@echo "PortMaster package created: $(RELEASE)"
+
+.PHONY: NextUI NextUI-deploy
+NextUI: PortMaster
+
+NextUI-deploy: NextUI
+	grep -Fq '"version": "v$(VERSION)"' ../pak.json
+	rm -rf $(NEXTUI_PACKAGE_ROOT)
+	mkdir -p $(NEXTUI_PACKAGE_ROOT)/licenses ../releases
+	cp $(BUILD)/choochootracker.aarch64 $(NEXTUI_PACKAGE_ROOT)/
+	cp -r packaging/common/. $(NEXTUI_PACKAGE_ROOT)/
+	cp ../docs/USER_MANUAL.md $(NEXTUI_PACKAGE_ROOT)/
+	cp ../pak.json packaging/nextui/launch.sh $(NEXTUI_PACKAGE_ROOT)/
+	cp ../LICENSE $(NEXTUI_PACKAGE_ROOT)/licenses/LICENSE.choochootracker.md
+	cp ../chipnomad_lib/external/insert_fx/LICENSE-JM-Formant $(NEXTUI_PACKAGE_ROOT)/licenses/
+	cp packaging/portmaster/license/* $(NEXTUI_PACKAGE_ROOT)/licenses/
+	chmod +x $(NEXTUI_PACKAGE_ROOT)/launch.sh $(NEXTUI_PACKAGE_ROOT)/choochootracker.aarch64
+	rm -f $(NEXTUI_RELEASE)
+	cd $(NEXTUI_PACKAGE_ROOT) && zip -qr ../../../../releases/ChooChooTracker.pak.zip .
+	@echo "NextUI package created: $(NEXTUI_RELEASE)"

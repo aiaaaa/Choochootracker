@@ -42,7 +42,8 @@ adaptations for upstream `77907e06`:
 - The native preset preview initializes on demand. Both USER-browser and imported
   SysEx auditions hold the audio lock while preparing the preview; sample-rate
   changes reinitialize it only after it has been prepared.
-- Saved SQ80 instrument ID `28` and its performance FX IDs remain unchanged.
+- SQ80 uses appended instrument ID `34`; its performance FX follow upstream.
+  Earlier personal files are migrated offline before loading.
   Audio In and Layer use separate personal IDs `31` and `32`.
 - This changes tracker integration, not the Hybrid synthesis engine or SQ80's
   native filter. No shared Roar/Snarl Filter Color control is added to SQ80.
@@ -126,3 +127,11 @@ on the right. Left/Right switches panes, Up/Down moves within a pane, EDIT selec
 and EDIT+PLAY auditions. The collection path remains visible below both panes.
 Folder and ZIP collections are grouped without extracting presets. FACTORY
 browsing keeps its existing layout. Reopening USER recalls the selected sound.
+
+## November 27 integration
+
+SQ80 follows upstream 1.0.26 selective voice updates, Layer owner allocation
+and the revised per-track render path. The live-scene command has a separate
+command identity from SQ80 preview and start-if-stopped. SQ80 instruments now use type 34, after upstream
+engines. Existing personal files are migrated; private banks remain external
+to build inputs.

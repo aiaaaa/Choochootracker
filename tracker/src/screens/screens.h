@@ -87,16 +87,22 @@ struct ScreenData {
 };
 
 extern const AppScreen screenProject;
+extern const AppScreen screenProjectTuning;
+extern const AppScreen screenSyncOut;
 extern const AppScreen screenProjectLoad;
 extern const AppScreen screenProjectSave;
 extern const AppScreen screenConfirm;
 extern const AppScreen screenSaveChoice;
 extern const AppScreen screenPitchTable;
 extern const AppScreen screenScale;
+extern const AppScreen screenViewSettings;
 extern const AppScreen screenFileBrowser;
 extern const AppScreen screenCreateFolder;
 extern const AppScreen screenEnterName;
 extern const AppScreen screenSong;
+int screenSongGetTopRow(void);
+void screenSongRememberSelected(void);
+extern const AppScreen screenGroovebox;
 extern const AppScreen screenChain;
 extern const AppScreen screenPhrase;
 extern const AppScreen screenGroove;
@@ -122,6 +128,7 @@ void screenInsertFXOpenTrack(void);
 int screenInsertFXIsMaster(void);
 extern const AppScreen screenTable;
 extern const AppScreen screenAYWavetable;
+void screenAYWavetableOpen(int index, const AppScreen* returnScreen);
 extern const AppScreen screenExport;
 extern const AppScreen screenBounce;
 extern const AppScreen screenManage;
@@ -132,6 +139,7 @@ extern const AppScreen screenTrackVisuals;
 extern const AppScreen screenSynthSettings;
 extern const AppScreen screenMixerSettings;
 extern const AppScreen screenGraphicsSettings;
+extern const AppScreen screenBackgroundSettings;
 extern const AppScreen screenMixer;
 extern const AppScreen screenSelectionPopup;
 int screenMixerGetPage(void);
@@ -146,6 +154,7 @@ extern const AppScreen screenTitle;
 extern const AppScreen* currentScreen;
 
 void screenSetup(const AppScreen* screen, int input);
+void screenApplyPending(void);
 void screenDraw(void);
 void screenMessage(int time, const char* format, ...);
 // Current message text set by screenMessage(), or "" if none is active.
@@ -241,8 +250,14 @@ inline int fxEditInput(int keys, int taps, uint8_t* fx, uint8_t* last) {
 }
 #endif
 void fxEditFullDraw(FXId currentFX, uint8_t instrumentIdx, int isTable);
+void fxEditRedraw(void);
 
 // Key jazz (desktop): lets screen_phrase.cpp own its toggle/note-entry state
+int phraseScreenRecordMidi(uint8_t note, uint8_t instrument, uint8_t velocity);
+uint8_t phraseScreenMidiInstrument(void);
+uint8_t tableScreenMidiInstrument(void);
+uint8_t instrumentPoolMidiInstrument(void);
+
 // while app.cpp only needs to route raw keyboard events to it. Returns 1 if
 // the key was consumed by key jazz, 0 to let normal input processing continue.
 #ifdef DESKTOP_BUILD

@@ -7,6 +7,7 @@
 #include <cstdlib>
 #endif
 #ifdef PORTMASTER_BUILD
+#include <cerrno>
 #include <cstdlib>
 #include <string>
 #endif
@@ -30,11 +31,16 @@ void audioOutputSelect(const char* name) {
   SDL_strlcpy(selectedOutputName, name ? name : "", sizeof(selectedOutputName));
 }
 #ifdef ANDROID_BUILD
-#include "../android/audio_diagnostics.h"
 #include <jni.h>
-#include <android/log.h>
+#endif
+#ifdef CCT_AUDIO_DIAG
+#include "../android/audio_diagnostics.h"
+#include <atomic>
 #include <math.h>
-
+#ifdef ANDROID_BUILD
+#include <android/log.h>
+#endif
+namespace {
 static SDL_Thread* diagnosticThread;
 static SDL_atomic_t diagnosticStop;
 static std::atomic<uint32_t> callbackCount{0}, maxRenderUs{0}, maxGapUs{0};
@@ -44,9 +50,9 @@ static int diagnosticRate;
 static bool diagnosticTone;
 static double tonePhase;
 
-static void recordMaximum(std::atomic<uint32_t>& maximum, uint32_t value) {
-  uint32_t old = maximum.load(std::memory_order_relaxed);
-  while (old < value && !maximum.compare_exchange_weak(old, value, std::memory_order_relaxed)) {}
+static void recordMaximum(std::atomic<uint32_t>& m, uint32_t v) {
+  uint32_t old = m.load(std::memory_order_relaxed);
+  while (old < v && !m.compare_exchange_weak(old, v, std::memory_order_relaxed)) {}
 }
 
 static int reportAudioDiagnostics(void*) {
@@ -54,6 +60,7 @@ static int reportAudioDiagnostics(void*) {
   while (!SDL_AtomicGet(&diagnosticStop)) {
     SDL_Delay(100);
     if (++ticks % 10) continue;
+#ifdef ANDROID_BUILD
     __android_log_print(ANDROID_LOG_INFO, "CCTAudio",
       "callbacks=%u frames=%u render_max_us=%u gap_max_us=%u over_budget=%u invalid_buffers=%u render_failures=%u",
       callbackCount.load(std::memory_order_relaxed), lastFrames.load(std::memory_order_relaxed),
@@ -61,14 +68,23 @@ static int reportAudioDiagnostics(void*) {
       overBudget.load(std::memory_order_relaxed),
       audioDiagnostics::invalidBuffers.load(std::memory_order_relaxed),
       audioDiagnostics::renderFailures.load(std::memory_order_relaxed));
+#else
+    printf("DIAG callbacks=%u frames=%u render_max_us=%u gap_max_us=%u over_budget=%u\n",
+      callbackCount.load(std::memory_order_relaxed), lastFrames.load(std::memory_order_relaxed),
+      maxRenderUs.exchange(0, std::memory_order_relaxed),
+      maxGapUs.exchange(0, std::memory_order_relaxed),
+      overBudget.load(std::memory_order_relaxed));
+    fflush(stdout);
+#endif
   }
   return 0;
+}
 }
 #endif
 
 static void sdlAudioCallback(void* userdata, uint8_t* buffer, int bufferBytes) {
   AudioCallback* callback = (AudioCallback *)userdata;
-#ifdef ANDROID_BUILD
+#ifdef CCT_AUDIO_DIAG
   if (audioDiagnostics::enabled) {
     const Uint64 started = SDL_GetPerformanceCounter();
     if (previousCallback)
@@ -99,7 +115,7 @@ static void sdlAudioCallback(void* userdata, uint8_t* buffer, int bufferBytes) {
 }
 
 int audioSetup(AudioCallback* audioCallback, int sampleRate, int bufferSize) {
-#ifdef ANDROID_BUILD
+#ifdef CCT_AUDIO_DIAG
   const char* diagnostic = SDL_getenv("CCT_AUDIO_DIAG");
   audioDiagnostics::enabled = diagnostic && SDL_strcmp(diagnostic, "1") == 0;
   if (audioDiagnostics::enabled) {
@@ -107,10 +123,9 @@ int audioSetup(AudioCallback* audioCallback, int sampleRate, int bufferSize) {
     diagnosticTone = tone && SDL_strcmp(tone, "1") == 0;
     diagnosticRate = sampleRate;
     diagnosticFrequency = SDL_GetPerformanceFrequency();
-    previousCallback = 0;
-    tonePhase = 0;
+    previousCallback = 0; tonePhase = 0;
     callbackCount = maxRenderUs = maxGapUs = lastFrames = overBudget = 0;
-    audioDiagnostics::invalidBuffers = audioDiagnostics::renderFailures = 0;
+    SDL_AtomicSet(&diagnosticStop, 0);
   }
 #endif
   SDL_AudioSpec spec;
@@ -166,26 +181,34 @@ int audioSetup(AudioCallback* audioCallback, int sampleRate, int bufferSize) {
   webSampleRate = sampleRate;
   webBufferSize = bufferSize;
 #endif
-#ifdef ANDROID_BUILD
+#ifdef CCT_AUDIO_DIAG
   if (audioDiagnostics::enabled) {
+#ifdef ANDROID_BUILD
     __android_log_print(ANDROID_LOG_INFO, "CCTAudio",
       "backend=%s rate=%d requested_frames=%d callback_bytes=%u format=%u channels=%u tone=%d",
-      SDL_GetCurrentAudioDriver(), sampleRate, bufferSize, spec.size,
-      spec.format, spec.channels, diagnosticTone);
-    SDL_AtomicSet(&diagnosticStop, 0);
-    diagnosticThread = SDL_CreateThread(reportAudioDiagnostics, "CCTAudioStats", NULL);
-    if (!diagnosticThread)
+      SDL_GetCurrentAudioDriver(), sampleRate, bufferSize, spec.size, spec.format, spec.channels, diagnosticTone);
+#endif
+    diagnosticThread = SDL_CreateThread(reportAudioDiagnostics, "CCTAudioDiag", NULL);
+    if (!diagnosticThread) {
+#ifdef ANDROID_BUILD
       __android_log_print(ANDROID_LOG_ERROR, "CCTAudio", "Statistics thread: %s", SDL_GetError());
+ #else
+      fprintf(stderr, "Failed to start audio diagnostics thread: %s\n", SDL_GetError());
+ #endif
+      audioDiagnostics::enabled = false;
+    }
   }
 #endif
   return 0;
 }
 
 void audioPause(int isPaused) {
-#ifdef ANDROID_BUILD
+#ifdef CCT_AUDIO_DIAG
   // Reset only while SDL holds the callback paused, so intentional pauses do
   // not appear as scheduling gaps and the callback owns its timing state.
-  if (!isPaused && (selectedOutputDevice ? SDL_GetAudioDeviceStatus(selectedOutputDevice) : SDL_GetAudioStatus()) == SDL_AUDIO_PAUSED) previousCallback = 0;
+  if (!isPaused && audioDiagnostics::enabled &&
+      (selectedOutputDevice ? SDL_GetAudioDeviceStatus(selectedOutputDevice) : SDL_GetAudioStatus()) == SDL_AUDIO_PAUSED)
+    previousCallback = 0;
 #endif
   if (selectedOutputDevice) SDL_PauseAudioDevice(selectedOutputDevice, isPaused);
   else SDL_PauseAudio(isPaused);
@@ -195,15 +218,16 @@ void audioLock(void) { if (selectedOutputDevice) SDL_LockAudioDevice(selectedOut
 void audioUnlock(void) { if (selectedOutputDevice) SDL_UnlockAudioDevice(selectedOutputDevice); else SDL_UnlockAudio(); }
 
 void audioCleanup(void) {
-  if (selectedOutputDevice) { SDL_CloseAudioDevice(selectedOutputDevice); selectedOutputDevice = 0; }
-  else SDL_CloseAudio();
-#ifdef ANDROID_BUILD
+#ifdef CCT_AUDIO_DIAG
   if (diagnosticThread) {
     SDL_AtomicSet(&diagnosticStop, 1);
     SDL_WaitThread(diagnosticThread, NULL);
     diagnosticThread = NULL;
   }
+  audioDiagnostics::enabled = false;
 #endif
+  if (selectedOutputDevice) { SDL_CloseAudioDevice(selectedOutputDevice); selectedOutputDevice = 0; }
+  else SDL_CloseAudio();
 }
 
 #ifdef WEB_BUILD
@@ -349,24 +373,35 @@ int audioInputSetup(AudioCaptureCallback* callback, int sampleRate,
     fprintf(stderr, "Failed to open audio input '%s': %s\n",
       deviceName ? deviceName : "default", SDL_GetError());
 #ifdef PORTMASTER_BUILD
-    // The built-in codec's raw PCM may reject our stereo capture format.
-    // SDL's ALSA backend opens AUDIODEV when no device name is supplied;
-    // plughw converts to the codec's supported format.
+    // SDL's ALSA backend opens AUDIODEV when no device name is supplied.
     if (deviceName && SDL_GetCurrentAudioDriver() &&
         SDL_strcmp(SDL_GetCurrentAudioDriver(), "alsa") == 0 &&
-        SDL_strstr(deviceName, "audiocodec")) {
+        SDL_strcmp(deviceName, "audiocodec, ") == 0) {
       const char* previous = getenv("AUDIODEV");
       const bool hadAudioDev = previous != nullptr;
       const std::string savedAudioDev = hadAudioDev ? previous : "";
-      if (setenv("AUDIODEV", "plughw:CARD=audiocodec,DEV=0", 1) == 0) {
+      const char* devices[] = {"hw:CARD=audiocodec,DEV=0", "plughw:CARD=audiocodec,DEV=0"};
+      for (const char* device : devices) {
+        if (setenv("AUDIODEV", device, 1) != 0) {
+          fprintf(stderr, "Failed to set AUDIODEV for %s: %s\n", device, strerror(errno));
+          break;
+        }
         captureDevice = SDL_OpenAudioDevice(NULL, SDL_TRUE, &spec, NULL, 0);
-        if (hadAudioDev) setenv("AUDIODEV", savedAudioDev.c_str(), 1);
-        else unsetenv("AUDIODEV");
+        if (captureDevice == 0)
+          fprintf(stderr, "Failed to open built-in microphone via %s: %s\n", device, SDL_GetError());
+        const int restored = hadAudioDev ? setenv("AUDIODEV", savedAudioDev.c_str(), 1)
+                                         : unsetenv("AUDIODEV");
+        if (restored != 0) {
+          fprintf(stderr, "Failed to restore AUDIODEV: %s\n", strerror(errno));
+          if (captureDevice) SDL_CloseAudioDevice(captureDevice);
+          captureDevice = 0;
+          break;
+        }
+        if (captureDevice) {
+          fprintf(stderr, "Opened built-in microphone via %s\n", device);
+          break;
+        }
       }
-      if (captureDevice == 0)
-        fprintf(stderr, "Failed to open built-in microphone via plughw:audiocodec,0: %s\n", SDL_GetError());
-      else
-        fprintf(stderr, "Opened built-in microphone via plughw:audiocodec,0\n");
     }
 #endif
   }

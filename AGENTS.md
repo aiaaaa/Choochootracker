@@ -2,6 +2,19 @@
 
 ## Personal branch targets
 
+## Stock-first format rule (owner clarification, 2026-11-27)
+
+- Use upstream instrument, insert and FX identifiers and maintained implementations.
+  Put remaining personal experiments after the current upstream catalogue.
+- Do not retain old personal implementations, controls or identifier overrides
+  for saved-song compatibility. Find affected songs and preset files and migrate
+  their contents to the new format, preserving verified originals for rollback.
+  Adapt the experiments to upstream; do not adapt upstream around old experiments.
+- For this update, the owner will handle browser-local saves later. Migrate the
+  accessible handheld/local song files; do not claim inaccessible browser data
+  was converted. Private libraries and song data remain outside public packages.
+
+
 - Hard exclusion: Ableton Link (including Link Audio) must not be included in
   the personal fork or any personal build, including R36H and web. Do not vendor
   or fetch its SDK, compile/link its implementation, expose its controls, or
@@ -45,6 +58,17 @@
 - Linux AppImage: run `make -j4 -f Makefile.linux appimage` from `tracker`.
   Writes `releases/ChooChooTracker-<date>-<version>-x86_64.AppImage`. See
   `docs/build-notes.md` for what it bundles and why.
+- macOS (experimental): on a Mac, from `tracker`, run
+  `bash platforms/macos/check-sdl2.sh --download`, then `make -j4 macOS-deploy`.
+  This builds a self-contained universal Intel/Apple Silicon `.app` ZIP in
+  `releases/`, ad-hoc signed but not notarized. `.github/workflows/macos.yml`
+  validates it on both architectures and publishes on release publication or
+  an explicit manual `release_tag`. See `docs/build-notes.md` for backfills.
+- Linux tar.gz package: ALWAYS build with `make -j4 -f Makefile.linux
+  linux-package` from `tracker` (not the bare `linux` target). It builds the
+  app and packs `build/linux/ChooChooTracker-<date>-<version>-Linux-<arch>.tar.gz`
+  with the launcher script, README, USER_MANUAL and licenses. The bare
+  `make linux` target is for quick compile checks only.
 - Web: Emscripten is already installed at `.tmp/emsdk`. Use PowerShell, not
   MSYS2 Bash. The SDK requires its bundled Python:
 

@@ -5,6 +5,7 @@
 #include "screens.h"
 #include "file_browser.h"
 #include "corelib/corelib_file.h"
+#include "background.h"
 #include <string.h>
 
 static int colorThemeColumnCount(int row);
@@ -43,14 +44,18 @@ static ScreenData screenColorThemeData = {
   .isCellValid = NULL,
   .getLoopRange = NULL,
 };
+static char lastThemeSelection[PATH_LENGTH + 1];
 
 static int isCharEdit = 0;
 
 static void onThemeLoaded(const char* path) {
+  strncpy(lastThemeSelection, path, sizeof(lastThemeSelection) - 1);
+  lastThemeSelection[sizeof(lastThemeSelection) - 1] = 0;
   int result = loadTheme(path);
   if (result == 0) {
     // On Android this also clears the physical bands behind the virtual pad.
     gfxSetBgColor(appSettings.colorScheme.background);
+    backgroundApplySettings();
     gfxClear();
     screenMessage(MESSAGE_TIME, "Theme loaded");
     extractFilenameWithoutExtension(path, appSettings.themeName, THEME_NAME_LENGTH + 1);
@@ -75,6 +80,8 @@ static void onThemeSaved(const char* folderPath) {
   snprintf(fullPath, sizeof(fullPath), "%s%s%s.cth", folderPath, PATH_SEPARATOR_STR, appSettings.themeName);
 
   if (saveTheme(fullPath) == 0) {
+    strncpy(lastThemeSelection, fullPath, sizeof(lastThemeSelection) - 1);
+    lastThemeSelection[sizeof(lastThemeSelection) - 1] = 0;
     screenMessage(MESSAGE_TIME, "Theme saved");
     // Store the directory path
     strncpy(appSettings.themePath, folderPath, PATH_LENGTH);
@@ -198,7 +205,7 @@ void colorThemeDrawColHeader(int col, CellState state) {
 }
 
 void colorThemeDrawField(int col, int row, CellState state) {
-  gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textValue : appSettings.colorScheme.textDefault);
+  gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.cursor : appSettings.colorScheme.textDefault);
 
   if (row < kColorRows) {
     int* colorPtr = getColorPtr(row);
@@ -257,6 +264,7 @@ int colorThemeOnEdit(int col, int row, CellEditAction action) {
 
     if (handled) {
       *colorPtr = (r << 16) | (g << 8) | b;
+      if (row == 0) backgroundApplySettings();
       // Redraw the row header to update color preview
       colorThemeDrawRowHeader(row, CellState::normal);
       // Redraw whole screen to preview color changes
@@ -285,12 +293,14 @@ int colorThemeOnEdit(int col, int row, CellEditAction action) {
       return 1;
     } else if (col == 1) {
       // Load
-      fileBrowserSetup("LOAD THEME", ".cth", appSettings.themePath, onThemeLoaded, onThemeCancelled);
+      fileBrowserSetupSelected("LOAD THEME", ".cth", appSettings.themePath,
+        lastThemeSelection, onThemeLoaded, onThemeCancelled);
       screenSetup(&screenFileBrowser, 0);
       return 1;
     } else if (col == 2) {
       // Reset
       resetToDefaultColors();
+      backgroundApplySettings();
       screenMessage(MESSAGE_TIME, "Reset to default");
       fullRedraw();
       return 1;

@@ -81,6 +81,7 @@ void initDefaultAppSettings(void) {
   appSettings.playbackCounterMode = 0;
   appSettings.playbackBarRows = 16;
   appSettings.playbackBarTicks = 6;
+  appSettings.chainMinimap = 0;
   appSettings.stickLiveMode = StickLiveMode::hold;
   for (auto& visual : appSettings.trackVisuals)
     visual.mode = TrackVisualMode::detailed;
@@ -92,6 +93,9 @@ void initDefaultAppSettings(void) {
   appSettings.midiSendClock = 0;
   appSettings.midiSendTransport = 0;
   appSettings.midiOutputDelayMs = 0;
+  appSettings.midiAutoChannel = 16;
+  appSettings.midiRecordMode = MidiRecordMode::quantized;
+  appSettings.launchpadMiniMk3Enabled = 0;
   for (int i = 0; i < MIDI_CHANNEL_COUNT; i++) appSettings.midiChannelInstrument[i] = -1;
   appSettings.persistentWaveform = 0;
 #ifdef ANDROID_BUILD
@@ -103,6 +107,15 @@ void initDefaultAppSettings(void) {
 #endif
   appSettings.bootScreenNight = 1;
   appSettings.cursorBrackets = 0;
+  appSettings.backgroundMode = BackgroundMode::solid;
+  appSettings.backgroundLayout = BackgroundLayout::stretch;
+  appSettings.backgroundTint = BackgroundTint::automatic;
+  appSettings.backgroundIntensity = 25;
+  appSettings.backgroundSpeed = 50;
+  appSettings.backgroundReaction = 50;
+  appSettings.backgroundResolution = BackgroundResolution::low;
+  appSettings.defaultPatternLength = 1;
+  appSettings.defaultViewMode = 0;
 
   // Audio input recording defaults: nothing enumerated, nothing armed,
   // monitoring off, no recording folder override.
@@ -207,6 +220,8 @@ void initDefaultAppSettings(void) {
   strncpy(appSettings.fontPath, kWebPersonalFont, PATH_LENGTH);
   appSettings.persistentWaveform = 1;
 #endif
+  appSettings.backgroundImagePath[0] = '\0';
+  strcpy(appSettings.backgroundFolderPath, ".");
 }
 
 int* pSongRow;
@@ -253,6 +268,7 @@ int settingsSave(void) {
   fprintf(file, "playbackCounterMode: %d\n", appSettings.playbackCounterMode);
   fprintf(file, "playbackBarRows: %d\n", appSettings.playbackBarRows);
   fprintf(file, "playbackBarTicks: %d\n", appSettings.playbackBarTicks);
+  fprintf(file, "chainMinimap: %d\n", appSettings.chainMinimap);
 
   const char* stickLiveMode = appSettings.stickLiveMode == StickLiveMode::free ? "FREE" :
     appSettings.stickLiveMode == StickLiveMode::toggle ? "TOGGLE" : "HOLD";
@@ -263,6 +279,15 @@ int settingsSave(void) {
   fprintf(file, "bootScreenNight: %d\n", appSettings.bootScreenNight);
   fprintf(file, "personalNightDefault: 1\n");
   fprintf(file, "cursorBrackets: %d\n", appSettings.cursorBrackets);
+  fprintf(file, "backgroundMode: %d\n", (int)appSettings.backgroundMode);
+  fprintf(file, "backgroundLayout: %d\n", (int)appSettings.backgroundLayout);
+  fprintf(file, "backgroundTint: %d\n", (int)appSettings.backgroundTint);
+  fprintf(file, "backgroundIntensity: %u\n", appSettings.backgroundIntensity);
+  fprintf(file, "backgroundSpeed: %u\n", appSettings.backgroundSpeed);
+  fprintf(file, "backgroundReaction: %u\n", appSettings.backgroundReaction);
+  fprintf(file, "backgroundResolution: %d\n", (int)appSettings.backgroundResolution);
+  fprintf(file, "defaultPatternLength: %d\n", appSettings.defaultPatternLength);
+  fprintf(file, "defaultViewMode: %d\n", appSettings.defaultViewMode);
   for (int track = 0; track < PROJECT_MAX_TRACKS; ++track)
     fprintf(file, "trackVisuals%d: %d\n", track + 1, (int)appSettings.trackVisuals[track].mode);
 
@@ -278,6 +303,9 @@ int settingsSave(void) {
   fprintf(file, "midiSendClock: %d\n", appSettings.midiSendClock);
   fprintf(file, "midiSendTransport: %d\n", appSettings.midiSendTransport);
   fprintf(file, "midiOutputDelayMs: %d\n", appSettings.midiOutputDelayMs);
+  fprintf(file, "midiAutoChannel: %u\n", appSettings.midiAutoChannel);
+  fprintf(file, "midiRecordMode: %s\n", appSettings.midiRecordMode == MidiRecordMode::free ? "FREE" : "QUANTIZED");
+  fprintf(file, "launchpadMiniMk3Enabled: %u\n", appSettings.launchpadMiniMk3Enabled ? 1 : 0);
   fprintf(file, "clockSource: %d\n", (int)appSettings.clockSource);
   fprintf(file, "midiClockMode: %d\n",
     appSettings.clockSource == ClockSource::midiClock ? 1 : 0);
@@ -308,6 +336,8 @@ int settingsSave(void) {
   fprintf(file, "keyMotionLive: %d,%d,%d\n", appSettings.keyMapping.keyMotionLive[0].code, appSettings.keyMapping.keyMotionLive[1].code, appSettings.keyMapping.keyMotionLive[2].code);
   fprintf(file, "keyMotionRecord: %d,%d,%d\n", appSettings.keyMapping.keyMotionRecord[0].code, appSettings.keyMapping.keyMotionRecord[1].code, appSettings.keyMapping.keyMotionRecord[2].code);
   fprintf(file, "keyMotionErase: %d,%d,%d\n", appSettings.keyMapping.keyMotionErase[0].code, appSettings.keyMapping.keyMotionErase[1].code, appSettings.keyMapping.keyMotionErase[2].code);
+  fprintf(file, "keyUndo: %d,%d,%d\n", appSettings.keyMapping.keyUndo[0].code, appSettings.keyMapping.keyUndo[1].code, appSettings.keyMapping.keyUndo[2].code);
+  fprintf(file, "keyRedo: %d,%d,%d\n", appSettings.keyMapping.keyRedo[0].code, appSettings.keyMapping.keyRedo[1].code, appSettings.keyMapping.keyRedo[2].code);
 
   // Save key mapping device types
   fprintf(file, "keyUpType: %d,%d,%d\n", appSettings.keyMapping.keyUp[0].deviceType, appSettings.keyMapping.keyUp[1].deviceType, appSettings.keyMapping.keyUp[2].deviceType);
@@ -321,6 +351,8 @@ int settingsSave(void) {
   fprintf(file, "keyMotionLiveType: %d,%d,%d\n", appSettings.keyMapping.keyMotionLive[0].deviceType, appSettings.keyMapping.keyMotionLive[1].deviceType, appSettings.keyMapping.keyMotionLive[2].deviceType);
   fprintf(file, "keyMotionRecordType: %d,%d,%d\n", appSettings.keyMapping.keyMotionRecord[0].deviceType, appSettings.keyMapping.keyMotionRecord[1].deviceType, appSettings.keyMapping.keyMotionRecord[2].deviceType);
   fprintf(file, "keyMotionEraseType: %d,%d,%d\n", appSettings.keyMapping.keyMotionErase[0].deviceType, appSettings.keyMapping.keyMotionErase[1].deviceType, appSettings.keyMapping.keyMotionErase[2].deviceType);
+  fprintf(file, "keyUndoType: %d,%d,%d\n", appSettings.keyMapping.keyUndo[0].deviceType, appSettings.keyMapping.keyUndo[1].deviceType, appSettings.keyMapping.keyUndo[2].deviceType);
+  fprintf(file, "keyRedoType: %d,%d,%d\n", appSettings.keyMapping.keyRedo[0].deviceType, appSettings.keyMapping.keyRedo[1].deviceType, appSettings.keyMapping.keyRedo[2].deviceType);
 
   fprintf(file, "colorBackground: 0x%06x\n", appSettings.colorScheme.background);
   fprintf(file, "colorTextEmpty: 0x%06x\n", appSettings.colorScheme.textEmpty);
@@ -343,6 +375,8 @@ int settingsSave(void) {
   fprintf(file, "themePath: %s\n", appSettings.themePath);
   fprintf(file, "fontPath: %s\n", appSettings.fontPath);
   fprintf(file, "fontFolderPath: %s\n", appSettings.fontFolderPath);
+  fprintf(file, "backgroundImagePath: %s\n", appSettings.backgroundImagePath);
+  fprintf(file, "backgroundFolderPath: %s\n", appSettings.backgroundFolderPath);
   fprintf(file, "samplePath: %s\n", appSettings.samplePath);
   fprintf(file, "exportPath: %s\n", appSettings.exportPath);
   fprintf(file, "exportLastFolder: %s\n", appSettings.exportLastFolder);
@@ -353,7 +387,9 @@ int settingsSave(void) {
   fprintf(file, "webPersonalAppearance: 1\n");
 #endif
 
-  fclose(file);
+  const bool writeFailed = ferror(file) != 0;
+  const int closeResult = fclose(file);
+  if (writeFailed || closeResult != 0) return 1;
 #ifdef WEB_BUILD
   // A settings file in Emscripten's memory filesystem is not yet durable.
   // Flush after Done/settings saves instead of waiting for a timer or exit.
@@ -410,10 +446,46 @@ int settingsLoad(void) {
       int enabled;
       if (sscanf(line + 16, "%d", &enabled) == 1 && (enabled == 0 || enabled == 1))
         appSettings.cursorBrackets = (uint8_t)enabled;
+    } else if (strncmp(line, "defaultPatternLength: ", 22) == 0) {
+      int dpl;
+      if (sscanf(line + 22, "%d", &dpl) == 1 && dpl >= 1 && dpl <= PROJECT_MAX_PATTERN_LENGTH)
+        appSettings.defaultPatternLength = (uint8_t)dpl;
+    } else if (strncmp(line, "defaultViewMode: ", 17) == 0) {
+      int dvm;
+      if (sscanf(line + 17, "%d", &dvm) == 1 && (dvm == 0 || dvm == 1))
+        appSettings.defaultViewMode = (uint8_t)dvm;
     } else if (strncmp(line, "persistentWaveform: ", 20) == 0) {
       int enabled;
       if (sscanf(line + 20, "%d", &enabled) == 1 && (enabled == 0 || enabled == 1))
         appSettings.persistentWaveform = (uint8_t)enabled;
+    } else if (strncmp(line, "backgroundMode: ", 16) == 0) {
+      int value;
+      if (sscanf(line + 16, "%d", &value) == 1 && value >= 0 && value <= 9)
+        appSettings.backgroundMode = (BackgroundMode)value;
+    } else if (strncmp(line, "backgroundLayout: ", 18) == 0) {
+      int value;
+      if (sscanf(line + 18, "%d", &value) == 1 && value >= 0 && value <= 1)
+        appSettings.backgroundLayout = (BackgroundLayout)value;
+    } else if (strncmp(line, "backgroundTint: ", 16) == 0) {
+      int value;
+      if (sscanf(line + 16, "%d", &value) == 1 && value >= 0 && value <= 2)
+        appSettings.backgroundTint = (BackgroundTint)value;
+    } else if (strncmp(line, "backgroundIntensity: ", 21) == 0) {
+      int value;
+      if (sscanf(line + 21, "%d", &value) == 1 && value >= 0 && value <= 100)
+        appSettings.backgroundIntensity = (uint8_t)value;
+    } else if (strncmp(line, "backgroundSpeed: ", 17) == 0) {
+      int value;
+      if (sscanf(line + 17, "%d", &value) == 1 && value >= 0 && value <= 100)
+        appSettings.backgroundSpeed = (uint8_t)value;
+    } else if (strncmp(line, "backgroundReaction: ", 20) == 0) {
+      int value;
+      if (sscanf(line + 20, "%d", &value) == 1 && value >= 0 && value <= 100)
+        appSettings.backgroundReaction = (uint8_t)value;
+    } else if (strncmp(line, "backgroundResolution: ", 22) == 0) {
+      int value;
+      if (sscanf(line + 22, "%d", &value) == 1 && value >= 0 && value <= 3)
+        appSettings.backgroundResolution = (BackgroundResolution)value;
     } else if (strncmp(line, "hideTouchPadWithGamepad: ", 25) == 0) {
       int enabled;
       if (sscanf(line + 25, "%d", &enabled) == 1 && (enabled == 0 || enabled == 1))
@@ -482,6 +554,8 @@ int settingsLoad(void) {
       int ticks;
       if (sscanf(line + 18, "%d", &ticks) == 1 && ticks >= 1 && ticks <= 254)
         appSettings.playbackBarTicks = (uint8_t)ticks;
+    } else if (strncmp(line, "chainMinimap: ", 14) == 0) {
+      sscanf(line + 14, "%d", &appSettings.chainMinimap);
     } else if (strncmp(line, "stickLiveMode: ", 15) == 0) {
       appSettings.stickLiveMode = strcmp(line + 15, "FREE") == 0 ? StickLiveMode::free :
         strcmp(line + 15, "TOGGLE") == 0 ? StickLiveMode::toggle : StickLiveMode::hold;
@@ -507,6 +581,17 @@ int settingsLoad(void) {
       int value = 0;
       if (sscanf(line + 19, "%d", &value) == 1 && (value == 0 || value == 1))
         appSettings.midiSendTransport = (uint8_t)value;
+    } else if (strncmp(line, "midiAutoChannel: ", 17) == 0) {
+      int value = 0;
+      if (sscanf(line + 17, "%d", &value) == 1 && value >= 0 && value <= 16)
+        appSettings.midiAutoChannel = (uint8_t)value;
+    } else if (strncmp(line, "midiRecordMode: ", 16) == 0) {
+      if (strcmp(line + 16, "FREE") == 0) appSettings.midiRecordMode = MidiRecordMode::free;
+      else if (strcmp(line + 16, "QUANTIZED") == 0) appSettings.midiRecordMode = MidiRecordMode::quantized;
+    } else if (strncmp(line, "launchpadMiniMk3Enabled: ", 25) == 0) {
+      int value = 0;
+      if (sscanf(line + 25, "%d", &value) == 1 && (value == 0 || value == 1))
+        appSettings.launchpadMiniMk3Enabled = (uint8_t)value;
     } else if (strncmp(line, "midiOutputDelayMs: ", 19) == 0) {
       int value = 0;
       if (sscanf(line + 19, "%d", &value) == 1 && value >= 0 && value <= 200)
@@ -598,6 +683,10 @@ int settingsLoad(void) {
       sscanf(line + 17, "%d,%d,%d", &appSettings.keyMapping.keyMotionRecord[0].code, &appSettings.keyMapping.keyMotionRecord[1].code, &appSettings.keyMapping.keyMotionRecord[2].code);
     } else if (strncmp(line, "keyMotionErase: ", 16) == 0) {
       sscanf(line + 16, "%d,%d,%d", &appSettings.keyMapping.keyMotionErase[0].code, &appSettings.keyMapping.keyMotionErase[1].code, &appSettings.keyMapping.keyMotionErase[2].code);
+    } else if (strncmp(line, "keyUndo: ", 9) == 0) {
+      sscanf(line + 9, "%d,%d,%d", &appSettings.keyMapping.keyUndo[0].code, &appSettings.keyMapping.keyUndo[1].code, &appSettings.keyMapping.keyUndo[2].code);
+    } else if (strncmp(line, "keyRedo: ", 9) == 0) {
+      sscanf(line + 9, "%d,%d,%d", &appSettings.keyMapping.keyRedo[0].code, &appSettings.keyMapping.keyRedo[1].code, &appSettings.keyMapping.keyRedo[2].code);
     } else if (strncmp(line, "keyUpType: ", 11) == 0) {
       sscanf(line + 11, "%d,%d,%d", (int *)&appSettings.keyMapping.keyUp[0].deviceType, (int *)&appSettings.keyMapping.keyUp[1].deviceType, (int *)&appSettings.keyMapping.keyUp[2].deviceType);
     } else if (strncmp(line, "keyDownType: ", 13) == 0) {
@@ -620,6 +709,10 @@ int settingsLoad(void) {
       sscanf(line + 21, "%d,%d,%d", (int *)&appSettings.keyMapping.keyMotionRecord[0].deviceType, (int *)&appSettings.keyMapping.keyMotionRecord[1].deviceType, (int *)&appSettings.keyMapping.keyMotionRecord[2].deviceType);
     } else if (strncmp(line, "keyMotionEraseType: ", 20) == 0) {
       sscanf(line + 20, "%d,%d,%d", (int *)&appSettings.keyMapping.keyMotionErase[0].deviceType, (int *)&appSettings.keyMapping.keyMotionErase[1].deviceType, (int *)&appSettings.keyMapping.keyMotionErase[2].deviceType);
+    } else if (strncmp(line, "keyUndoType: ", 13) == 0) {
+      sscanf(line + 13, "%d,%d,%d", (int *)&appSettings.keyMapping.keyUndo[0].deviceType, (int *)&appSettings.keyMapping.keyUndo[1].deviceType, (int *)&appSettings.keyMapping.keyUndo[2].deviceType);
+    } else if (strncmp(line, "keyRedoType: ", 13) == 0) {
+      sscanf(line + 13, "%d,%d,%d", (int *)&appSettings.keyMapping.keyRedo[0].deviceType, (int *)&appSettings.keyMapping.keyRedo[1].deviceType, (int *)&appSettings.keyMapping.keyRedo[2].deviceType);
     } else if (strncmp(line, "colorBackground: ", 17) == 0) {
       sscanf(line + 17, "0x%x", &appSettings.colorScheme.background);
     } else if (strncmp(line, "colorTextEmpty: ", 16) == 0) {
@@ -670,6 +763,12 @@ int settingsLoad(void) {
     } else if (strncmp(line, "fontFolderPath: ", 16) == 0) {
       strncpy(appSettings.fontFolderPath, line + 16, PATH_LENGTH);
       appSettings.fontFolderPath[PATH_LENGTH] = 0;
+    } else if (strncmp(line, "backgroundImagePath: ", 21) == 0) {
+      strncpy(appSettings.backgroundImagePath, line + 21, PATH_LENGTH);
+      appSettings.backgroundImagePath[PATH_LENGTH] = 0;
+    } else if (strncmp(line, "backgroundFolderPath: ", 22) == 0) {
+      strncpy(appSettings.backgroundFolderPath, line + 22, PATH_LENGTH);
+      appSettings.backgroundFolderPath[PATH_LENGTH] = 0;
     } else if (strncmp(line, "samplePath: ", 12) == 0) {
       strncpy(appSettings.samplePath, line + 12, PATH_LENGTH);
       appSettings.samplePath[PATH_LENGTH] = 0;
@@ -711,6 +810,7 @@ int settingsLoad(void) {
   if (appSettings.braidsDrift < 0 || appSettings.braidsDrift > 4) appSettings.braidsDrift = 0;
   if (appSettings.braidsSignature < 0 || appSettings.braidsSignature > 4) appSettings.braidsSignature = 0;
   if (appSettings.waveformRefreshHz < 1 || appSettings.waveformRefreshHz > 60) appSettings.waveformRefreshHz = 30;
+  appSettings.chainMinimap = appSettings.chainMinimap == 1;
   for (int i = 0; i < MIDI_CHANNEL_COUNT; i++) {
     if (appSettings.midiChannelInstrument[i] < -1 || appSettings.midiChannelInstrument[i] >= PROJECT_MAX_INSTRUMENTS)
       appSettings.midiChannelInstrument[i] = -1;

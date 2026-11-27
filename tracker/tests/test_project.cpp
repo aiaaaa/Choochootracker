@@ -5,6 +5,7 @@
 #include "project_utils.h"
 #include "import/import_vt2.h"
 #include "synth/multimode_filter.h"
+#include "screen_project.h"
 
 #include <cstring>
 #include <cstdlib>
@@ -15,6 +16,23 @@
 #include <memory>
 
 TEST_SUITE("project") {
+
+TEST_CASE("Tap tempo averages recent beats and restarts after invalid gaps") {
+  ProjectTapTempo tap;
+  CHECK(tap.tap(0) == 0);
+  CHECK(tap.tap(500) == 120);
+  CHECK(tap.tap(1000) == 120);
+  CHECK(tap.tap(1600) == 113);
+  CHECK(tap.tap(2200) == 109);
+  CHECK(tap.tap(2800) == 104);
+  CHECK(tap.tap(7000) == 0);
+  CHECK(tap.tap(7120) == 500);
+  CHECK(tap.tap(7200) == 0);
+  CHECK(tap.tap(11200) == 15);
+  CHECK(tap.tap(11100) == 0);
+  tap.reset();
+  CHECK(tap.tap(12000) == 0);
+}
 
 TEST_CASE("MIDI CC maps continuous engine destinations to native values") {
   Project p;
@@ -60,6 +78,8 @@ TEST_CASE_FIXTURE(ProjectFixture, "projectInit default groove") {
   CHECK(p.grooves[0].speed[0] == 6);
   CHECK(p.grooves[0].speed[1] == 6);
   CHECK(p.grooves[0].speed[2] == EMPTY_VALUE_8);
+  CHECK(p.delayTicks == 12);
+  CHECK(p.tapeDivision == 2);
 }
 
 TEST_CASE_FIXTURE(ProjectFixture, "projectInit default track tilt") {
@@ -159,6 +179,7 @@ TEST_CASE("Tape Echo settings survive save and load") {
 }
 
 TEST_CASE_FIXTURE(ProjectFixture, "projectInit enables MIDI CC mapping rows") {
+  CHECK(PROJECT_MAX_MIDI_CC_MAPPINGS == 64);
   for (int i = 0; i < PROJECT_MAX_MIDI_CC_MAPPINGS; ++i)
     CHECK(p.midiCCMappings[i].enabled == 1);
 }
@@ -195,6 +216,10 @@ TEST_CASE("MIDI CC mappings survive save and load") {
   std::strcpy(saved.title, "MIDI CC");
   std::strcpy(saved.pitchTable.name, "MIDI CC");
   saved.midiCCMappings[0] = {1, 2, 74, 3, 4};
+  getInstrumentFunctions(InstrumentType::Sintered).init(&saved.instruments[10]);
+  saved.instruments[10].chip.sintered.gate = 1;
+  for (int i = 1; i < 64; ++i)
+    saved.midiCCMappings[i] = {uint8_t(i % 2), uint8_t(i % 16), uint8_t(i), uint8_t(i + 1), 3};
   const char* path = "build/tests/midi_cc_io.cct";
   REQUIRE(projectSave(&saved, path) == 0);
   REQUIRE(projectLoad(&loaded, path) == 0);
@@ -203,6 +228,40 @@ TEST_CASE("MIDI CC mappings survive save and load") {
   CHECK(loaded.midiCCMappings[0].cc == 74);
   CHECK(loaded.midiCCMappings[0].instrument == 3);
   CHECK(loaded.midiCCMappings[0].destination == 4);
+  CHECK(loaded.instruments[10].chip.sintered.gate == 1);
+  for (int i = 1; i < 64; ++i) {
+    CAPTURE(i);
+    CHECK(loaded.midiCCMappings[i].enabled == i % 2);
+    CHECK(loaded.midiCCMappings[i].channel == i % 16);
+    CHECK(loaded.midiCCMappings[i].cc == i);
+    CHECK(loaded.midiCCMappings[i].instrument == i + 1);
+    CHECK(loaded.midiCCMappings[i].destination == 3);
+  }
+  const char* legacyPath = "build/tests/midi_cc_legacy_io.cct";
+  {
+    std::ifstream input(path);
+    std::ofstream output(legacyPath);
+    REQUIRE(input.good()); REQUIRE(output.good());
+    std::string line;
+    while (std::getline(input, line)) {
+      if (line.rfind("- MIDI CC mappings: ", 0) == 0)
+        output << "- MIDI CC mappings: 32\n";
+      else {
+        unsigned slot = 0;
+        if (std::sscanf(line.c_str(), "- MIDI CC: %u", &slot) == 1 && slot >= 32) continue;
+        output << line << '\n';
+      }
+    }
+  }
+  REQUIRE(projectLoad(&loaded, legacyPath) == 0);
+  for (int i = 0; i < 32; ++i)
+    CHECK(loaded.midiCCMappings[i].cc == saved.midiCCMappings[i].cc);
+  for (int i = 32; i < 64; ++i) {
+    CHECK(loaded.midiCCMappings[i].enabled == 1);
+    CHECK(loaded.midiCCMappings[i].destination == midiCCDestinationNone);
+  }
+  std::remove(legacyPath);
+  std::remove(path);
 }
 
 TEST_CASE("scale project settings survive save and load") {
@@ -407,14 +466,12 @@ TEST_CASE("new projects initialize the validated period pitch table") {
   CHECK(project.pitchTable.values[12] < project.pitchTable.values[24]);
 }
 
-TEST_CASE_FIXTURE(ProjectFixture, "projectInit other grooves empty") {
-  for (int g = 1; g < PROJECT_MAX_GROOVES; g++)
-    CHECK(grooveIsEmpty(&p, g));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "projectInit instruments empty") {
-  for (int i = 0; i < PROJECT_MAX_INSTRUMENTS; i++)
-    CHECK(instrumentIsEmpty(&p, i));
+TEST_CASE_FIXTURE(ProjectFixture, "projectInit leaves every pool empty") {
+  for (int g = 1; g < PROJECT_MAX_GROOVES; g++) CHECK(grooveIsEmpty(&p, g));
+  for (int i = 0; i < PROJECT_MAX_INSTRUMENTS; i++) CHECK(instrumentIsEmpty(&p, i));
+  for (int i = 0; i < PROJECT_MAX_PHRASES; i++) CHECK(phraseIsEmpty(&p, i));
+  for (int i = 0; i < PROJECT_MAX_CHAINS; i++) CHECK(chainIsEmpty(&p, i));
+  for (int i = 0; i < PROJECT_MAX_TABLES; i++) CHECK(tableIsEmpty(&p, i));
 }
 
 TEST_CASE_FIXTURE(ProjectFixture, "projectFree releases instrument sample data") {
@@ -425,21 +482,6 @@ TEST_CASE_FIXTURE(ProjectFixture, "projectFree releases instrument sample data")
   projectFree(&p);
   CHECK(instrument->type == InstrumentType::none);
   CHECK(instrument->chip.sample.data == nullptr);
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "projectInit phrases empty") {
-  for (int i = 0; i < PROJECT_MAX_PHRASES; i++)
-    CHECK(phraseIsEmpty(&p, i));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "projectInit chains empty") {
-  for (int i = 0; i < PROJECT_MAX_CHAINS; i++)
-    CHECK(chainIsEmpty(&p, i));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "projectInit tables empty") {
-  for (int i = 0; i < PROJECT_MAX_TABLES; i++)
-    CHECK(tableIsEmpty(&p, i));
 }
 
 TEST_CASE("modulation destination limits match every engine's routing") {
@@ -633,10 +675,10 @@ TEST_CASE("new instruments use audible synth defaults") {
   Instrument instrument;
   getInstrumentFunctions(InstrumentType::Braids).init(&instrument);
   CHECK(instrument.volume == 255);
-  CHECK(instrument.chip.braids.attack == 0);
+  CHECK(instrument.chip.braids.attack == 8);
   CHECK(instrument.chip.braids.decay == 0);
   CHECK(instrument.chip.braids.sustain == 255);
-  CHECK(instrument.chip.braids.release == 0);
+  CHECK(instrument.chip.braids.release == 20);
   CHECK(instrument.chip.braids.filterCharacter == 2);
   CHECK(instrument.chip.braids.filterColor == 128);
   CHECK(instrument.chip.braids.filterCutoffHz == 20000);
@@ -675,6 +717,28 @@ TEST_CASE("new instruments use audible synth defaults") {
   }
 }
 
+TEST_CASE("new instrument ADSR defaults use short attack and release times") {
+  const InstrumentType quadratic[] = {
+    InstrumentType::Braids, InstrumentType::Sample, InstrumentType::SCWF,
+    InstrumentType::BYOWTBL, InstrumentType::Plaits, InstrumentType::PlaitsAlt,
+    InstrumentType::MME, InstrumentType::AudioIn, InstrumentType::DigiSophie,
+    InstrumentType::SegaPSG, InstrumentType::GBPulse, InstrumentType::GBNoise
+  };
+  for (InstrumentType type : quadratic) {
+    CAPTURE((int)type);
+    Instrument instrument{};
+    getInstrumentFunctions(type).init(&instrument);
+    auto* post = instrumentVoicePostSettings(&instrument);
+    REQUIRE(post);
+    const float attackMs = post->attack * post->attack * 1000.0f / 13005.0f;
+    const float releaseMs = post->release * post->release * 1000.0f / 13005.0f;
+    CHECK(attackMs >= 2.0f);
+    CHECK(attackMs <= 10.0f);
+    CHECK(releaseMs >= 10.0f);
+    CHECK(releaseMs <= 50.0f);
+  }
+}
+
 TEST_CASE("filter Color round-trips and older instruments default to 128") {
   auto saved = std::make_unique<Project>();
   auto loaded = std::make_unique<Project>();
@@ -704,64 +768,50 @@ TEST_CASE("filter Color round-trips and older instruments default to 128") {
   std::remove(path); std::remove(oldPath);
 }
 
-// instrumentIsEmpty tests
-
-TEST_CASE_FIXTURE(ProjectFixture, "instrumentIsEmpty true for none") {
+TEST_CASE_FIXTURE(ProjectFixture, "instrument, chain and phrase emptiness follow their contents") {
   CHECK(instrumentIsEmpty(&p, 0));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "instrumentIsEmpty false for ay") {
   p.instruments[0].type = InstrumentType::AY1;
   CHECK_FALSE(instrumentIsEmpty(&p, 0));
-}
 
-// chainIsEmpty tests
-
-TEST_CASE_FIXTURE(ProjectFixture, "chainIsEmpty true after init") {
   CHECK(chainIsEmpty(&p, 0));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "chainIsEmpty false with phrase") {
   p.chains[0].rows[5].phrase = 1;
   CHECK_FALSE(chainIsEmpty(&p, 0));
-}
 
-// phraseIsEmpty tests
-
-TEST_CASE_FIXTURE(ProjectFixture, "phraseIsEmpty true after init") {
   CHECK(phraseIsEmpty(&p, 0));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "phraseIsEmpty false with note") {
   p.phrases[0].rows[0].note = 42;
   CHECK_FALSE(phraseIsEmpty(&p, 0));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "phraseIsEmpty false with instrument") {
+  phraseClear(&p.phrases[0]);
   p.phrases[0].rows[3].instrument = 1;
   CHECK_FALSE(phraseIsEmpty(&p, 0));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "phraseIsEmpty false with volume") {
+  phraseClear(&p.phrases[0]);
   p.phrases[0].rows[7].volume = 10;
   CHECK_FALSE(phraseIsEmpty(&p, 0));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "phraseIsEmpty false with fx") {
+  phraseClear(&p.phrases[0]);
   p.phrases[0].rows[0].fx[1][0] = fxARP;
   CHECK_FALSE(phraseIsEmpty(&p, 0));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "phraseIsEmpty false with fx value") {
+  phraseClear(&p.phrases[0]);
   p.phrases[0].rows[0].fx[2][1] = 0x50;
   CHECK_FALSE(phraseIsEmpty(&p, 0));
 }
 
-// tableIsEmpty tests
-
-TEST_CASE_FIXTURE(ProjectFixture, "tableIsEmpty true after init") {
+TEST_CASE_FIXTURE(ProjectFixture, "table and groove emptiness follow their contents") {
   CHECK(tableIsEmpty(&p, 0));
   CHECK(p.tables[0].retriggerMode == TableRetriggerMode::instrument);
+  p.tables[0].rows[0].pitchFlag = 1;
+  CHECK_FALSE(tableIsEmpty(&p, 0));
+  tableClear(&p.tables[0]);
+  p.tables[0].rows[0].pitchOffset = 5;
+  CHECK_FALSE(tableIsEmpty(&p, 0));
+  tableClear(&p.tables[0]);
+  p.tables[0].rows[0].volume = 10;
+  CHECK_FALSE(tableIsEmpty(&p, 0));
+  tableClear(&p.tables[0]);
+  p.tables[0].rows[0].fx[3][0] = fxVOL;
+  CHECK_FALSE(tableIsEmpty(&p, 0));
+
+  CHECK(grooveIsEmpty(&p, 1));
+  p.grooves[1].speed[0] = 8;
+  CHECK_FALSE(grooveIsEmpty(&p, 1));
 }
 
 TEST_CASE_FIXTURE(ProjectFixture, "an empty structural table is saved") {
@@ -780,128 +830,54 @@ TEST_CASE_FIXTURE(ProjectFixture, "an empty structural table is saved") {
   CHECK(p.tables[0].retriggerMode == TableRetriggerMode::instrument);
 }
 
-TEST_CASE_FIXTURE(ProjectFixture, "tableIsEmpty false with pitch flag") {
-  p.tables[0].rows[0].pitchFlag = 1;
-  CHECK_FALSE(tableIsEmpty(&p, 0));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "tableIsEmpty false with pitch offset") {
-  p.tables[0].rows[0].pitchOffset = 5;
-  CHECK_FALSE(tableIsEmpty(&p, 0));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "tableIsEmpty false with volume") {
-  p.tables[0].rows[0].volume = 10;
-  CHECK_FALSE(tableIsEmpty(&p, 0));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "tableIsEmpty false with fx") {
-  p.tables[0].rows[0].fx[3][0] = fxVOL;
-  CHECK_FALSE(tableIsEmpty(&p, 0));
-}
-
-// grooveIsEmpty tests
-
-TEST_CASE_FIXTURE(ProjectFixture, "grooveIsEmpty true for unused") {
-  CHECK(grooveIsEmpty(&p, 1));
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "grooveIsEmpty false with speed") {
-  p.grooves[1].speed[0] = 8;
-  CHECK_FALSE(grooveIsEmpty(&p, 1));
-}
-
-// Clear function tests
-
-TEST_CASE_FIXTURE(ProjectFixture, "phraseClear") {
+TEST_CASE_FIXTURE(ProjectFixture, "clear functions restore empty state and defaults") {
   p.phrases[0].rows[0].note = 42;
-  p.phrases[0].rows[5].instrument = 1;
   p.phrases[0].rows[10].fx[0][0] = fxARP;
-  p.phrases[0].rows[10].fx[0][1] = 0x37;
   phraseClear(&p.phrases[0]);
   CHECK(phraseIsEmpty(&p, 0));
-}
 
-TEST_CASE_FIXTURE(ProjectFixture, "chainClear") {
   p.chains[0].rows[0].phrase = 5;
   p.chains[0].rows[0].transpose = 3;
   chainClear(&p.chains[0]);
   CHECK(chainIsEmpty(&p, 0));
   CHECK(p.chains[0].rows[0].transpose == 0);
-}
 
-TEST_CASE_FIXTURE(ProjectFixture, "instrumentClear") {
   p.instruments[0].type = InstrumentType::AY1;
   std::strcpy(p.instruments[0].name, "Test");
   instrumentClear(&p.instruments[0]);
   CHECK(instrumentIsEmpty(&p, 0));
   CHECK(std::strcmp(p.instruments[0].name, "") == 0);
   CHECK(p.instruments[0].volume == 255);
-}
 
-TEST_CASE_FIXTURE(ProjectFixture, "tableClear") {
   p.tables[0].rows[0].pitchFlag = 1;
-  p.tables[0].rows[0].pitchOffset = 10;
   p.tables[0].rows[0].fx[0][0] = fxVOL;
   tableClear(&p.tables[0]);
   CHECK(tableIsEmpty(&p, 0));
 }
 
-// noteName tests
-
-TEST_CASE_FIXTURE(ProjectFixture, "noteName off") {
+TEST_CASE_FIXTURE(ProjectFixture, "noteName and track counts") {
   CHECK(std::strcmp(noteName(&p, NOTE_OFF), "OFF") == 0);
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "noteName empty") {
   CHECK(std::strcmp(noteName(&p, EMPTY_VALUE_8), "---") == 0);
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "noteName out of range") {
   p.pitchTable.length = 12;
   CHECK(std::strcmp(noteName(&p, 13), "---") == 0);
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "noteName valid") {
-  p.pitchTable.length = 12;
   std::strcpy(p.pitchTable.noteNames[0], "C-4");
   CHECK(std::strcmp(noteName(&p, 0), "C-4") == 0);
-}
 
-// Track count tests
-
-TEST_CASE_FIXTURE(ProjectFixture, "getChipTracks ay") {
   CHECK(projectGetChipTracks(&p, 0) == 1);
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "getTotalTracks single chip") {
   p.chipsCount = 1;
   CHECK(projectGetTotalTracks(&p) == 1);
-}
-
-TEST_CASE_FIXTURE(ProjectFixture, "getTotalTracks multiple chips") {
   p.chipsCount = 3;
   CHECK(projectGetTotalTracks(&p) == 3);
 }
 
-// fillFXNames tests
-
-TEST_CASE("fillFXNames common") {
+TEST_CASE("fillFXNames names common, AY and unknown effects") {
   fillFXNames();
   CHECK(std::strcmp(fxNames[fxARP].name, "ARP") == 0);
   CHECK(std::strcmp(fxNames[fxHOP].name, "HOP") == 0);
   CHECK(std::strcmp(fxNames[fxVOL].name, "VOL") == 0);
   CHECK(std::strcmp(fxNames[fxVSL].name, "VSL") == 0);
-}
-
-TEST_CASE("fillFXNames ay") {
-  fillFXNames();
   CHECK(std::strcmp(fxNames[fxAYM].name, "AYM") == 0);
   CHECK(std::strcmp(fxNames[fxEPH].name, "EPH") == 0);
-}
-
-TEST_CASE("fillFXNames unknown") {
-  fillFXNames();
   CHECK(std::strcmp(fxNames[fxFBK + 1].name, "---") == 0);
 }
 

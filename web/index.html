@@ -16,7 +16,10 @@
       --muted: #52799b; --text: #c9bfa5; --value: #ffd665; --title: #e6b84f;
       --play: #64d6ff; --cursor: #65d8ff; --selection: #245072; --warning: #ff6655;
       --safe-top: env(safe-area-inset-top, 0px); --safe-right: env(safe-area-inset-right, 0px);
-      --safe-bottom: env(safe-area-inset-bottom, 0px); --safe-left: env(safe-area-inset-left, 0px); }
+      --safe-bottom: env(safe-area-inset-bottom, 0px); --safe-left: env(safe-area-inset-left, 0px);
+      --on-value: var(--background); --on-selection: var(--text); --on-empty: var(--text);
+      --control-outline: var(--text); }
+
     * { box-sizing: border-box; }
     body { margin: 0; min-height: 100vh; background: var(--background);
       color: var(--text); font: 16px system-ui, sans-serif; }
@@ -35,30 +38,29 @@
     h1 { color: var(--title); font-size: .85rem; letter-spacing: .12em; margin: 1rem 0 .4rem; }
     #status, #audio-status { color: var(--value); margin-top: .6rem; overflow-wrap: anywhere; }
     #status:empty, #audio-status:empty { display: none; }
-    button { color: var(--background); background: var(--value); border: 0; padding: .55rem 1rem;
+    button { color: var(--on-value); background: var(--value); border: 0; padding: .55rem 1rem;
       font-weight: 700; cursor: pointer; }
+    button:focus-visible { outline: 2px solid var(--control-outline); outline-offset: 3px; }
     button:disabled { cursor: wait; opacity: .55; }
     button:focus-visible, a:focus-visible { outline: 2px solid var(--cursor); outline-offset: 3px; }
     #web-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; }
     #web-buttons button { padding: .42rem .7rem; font-size: .8rem; min-height: 2.25rem; text-transform: uppercase; }
     #touch-controls { display: none; width: min(100%, 640px); margin: .75rem auto 0;
-      padding: .8rem 1rem .65rem; border: 1px solid var(--selection); border-radius: 1.2rem;
-      background: var(--empty); box-shadow: inset 0 1px var(--muted);
+      padding: .8rem 1rem .65rem; border: 1px solid var(--control-outline); border-radius: 1.2rem;
+      background: var(--background);
       grid-template-columns: 1fr 1fr 1fr; grid-template-areas: "dpad . face" "system system system";
       gap: .65rem; touch-action: none; }
-    #touch-controls button { border: 1px solid var(--background); font: 700 .72rem system-ui;
-      touch-action: none; user-select: none; -webkit-user-select: none;
-      box-shadow: inset 0 1px var(--muted), 0 2px 2px var(--background); }
+    #touch-controls button { border: 1px solid var(--control-outline); font: 700 .72rem system-ui;
+      touch-action: none; user-select: none; -webkit-user-select: none; }
     .dpad { grid-area: dpad; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); aspect-ratio: 1; max-width: 8rem; }
-    .dpad button { background: var(--selection); color: var(--value); border-radius: .25rem; font-size: 1rem; }
+    .dpad button { background: var(--selection); color: var(--on-selection); border-radius: .25rem; font-size: 1rem; }
     .dpad .up { grid-column: 2; } .dpad .left { grid-row: 2; grid-column: 1; }
     .dpad .right { grid-row: 2; grid-column: 3; } .dpad .down { grid-row: 3; grid-column: 2; }
     .face { grid-area: face; display: flex; align-items: center; justify-content: center; gap: .55rem; }
-    .face button { width: 3.6rem; height: 3.6rem; border-radius: 50%; background: var(--warning); }
-    .face button:first-child { background: var(--cursor); }
+    .face button { width: 3.6rem; height: 3.6rem; border-radius: 50%; }
+    .face button:first-child { background: var(--selection); color: var(--on-selection); }
     .system { grid-area: system; display: flex; justify-content: flex-end; gap: .75rem; }
-    .system button { min-width: 5.8rem; min-height: 2rem; border-radius: 1rem;
-      background: var(--selection); color: var(--value); }
+    .system button { min-width: 5.8rem; min-height: 2rem; border-radius: 1rem; background: var(--empty); color: var(--on-empty); }
     .links { margin: .4rem 0 .8rem; }
     .links a { color: var(--value); margin: 0 .5rem; }
     @media (pointer: coarse), (max-width: 700px) {
@@ -78,6 +80,8 @@
     <div id="browser-controls">
       <button id="start">Start tracker</button>
       <div id="web-buttons" role="group" aria-label="Project, sample, preset and app controls">
+        <button id="import-templates" disabled>Import export templates</button>
+        <input id="template-input" type="file" accept=".m8s,.lsdsng" multiple hidden>
         <button id="import-project" disabled>Import project</button>
         <button id="export-project" disabled>Download .cct</button>
         <button id="restart-audio" disabled>Restart audio</button>
@@ -201,9 +205,28 @@
 
     const themeVariables = ['background', 'empty', 'muted', 'text', 'value',
       'title', 'play', 'cursor', 'selection', 'warning'];
+    const themeColor = color => '#' + (color & 0xffffff).toString(16).padStart(6, '0');
+    const luminance = color => [16, 8, 0].map(shift => {
+      const channel = (color >> shift & 255) / 255;
+      return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+    }).reduce((sum, channel, index) => sum + channel * [.2126, .7152, .0722][index], 0);
+    const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + .05) /
+      (Math.min(luminance(a), luminance(b)) + .05);
+    const controlTextColor = (background, colors) => {
+      // Prefer theme colors; black/white is only needed for low-contrast palettes.
+      const candidates = [colors[0], colors[3], ...colors];
+      return candidates.find(color => contrast(background, color) >= 4.5) ??
+        (contrast(background, 0) >= contrast(background, 0xffffff) ? 0 : 0xffffff);
+    };
     window.choochooApplyTheme = (colors, saveResult) => {
       colors.forEach((color, index) => document.documentElement.style.setProperty(
-        '--' + themeVariables[index], '#' + (color & 0xffffff).toString(16).padStart(6, '0')));
+        '--' + themeVariables[index], themeColor(color)));
+      for (const [name, index] of [['value', 4], ['selection', 8], ['empty', 1]]) {
+        document.documentElement.style.setProperty('--on-' + name,
+          themeColor(controlTextColor(colors[index], colors)));
+      }
+      document.documentElement.style.setProperty('--control-outline',
+        themeColor(controlTextColor(colors[0], colors)));
       const background = colors[0];
       document.querySelector('meta[name="theme-color"]').content =
         document.documentElement.style.getPropertyValue('--background');
@@ -525,6 +548,7 @@
     });
 
     document.querySelector('#import-project').addEventListener('click', () => document.querySelector('#project-input').click());
+    document.querySelector('#import-templates').addEventListener('click', () => document.querySelector('#template-input').click());
     document.querySelector('#import-samples').addEventListener('click', () => document.querySelector('#sample-input').click());
     document.querySelector('#import-folder').addEventListener('click', () => document.querySelector('#sample-folder-input').click());
     document.querySelector('#project-input').addEventListener('change', async (event) => {
@@ -534,6 +558,10 @@
       await importFiles([file], '/user/projects', false);
       const result = window.Module.ccall('webLoadProject', 'number', ['string'], [path]);
       status.textContent = result === 0 ? 'Project loaded: ' + file.name : result === 2 ? 'Choose an LSDj song in the tracker.' : 'Could not load ' + file.name + '.';
+      event.target.value = '';
+    });
+    document.querySelector('#template-input').addEventListener('change', async (event) => {
+      if (event.target.files.length) await importFiles(event.target.files, '/user/projects');
       event.target.value = '';
     });
     const importSamples = async (event) => {

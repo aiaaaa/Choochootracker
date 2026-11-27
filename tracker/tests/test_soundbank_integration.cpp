@@ -44,11 +44,11 @@ TEST_CASE("SoundFont project and instrument files retain identities without runt
   CHECK(std::string(q->instruments[3].chip.soundfont.bank) == i.chip.soundfont.bank);
   CHECK(q->instruments[3].chip.soundfont.prepared == 0);
   CHECK(memcmp(&q->instruments[3].chip.soundfont.controls, &controls, sizeof(controls)) == 0);
-  CHECK(int(InstrumentType::SQ80ESQ) == 28);
+  CHECK(int(InstrumentType::SQ80ESQ) == 34);
   CHECK(int(InstrumentType::Monk) == 29);
-  CHECK(int(InstrumentType::SoundFont) == 30);
-  CHECK(int(InstrumentType::AudioIn) == 31);
-  CHECK(int(InstrumentType::Layer) == 32);
+  CHECK(int(InstrumentType::SoundFont) == 28);
+  CHECK(int(InstrumentType::AudioIn) == 30);
+  CHECK(int(InstrumentType::Layer) == 31);
   std::ifstream saved(path);
   std::string text((std::istreambuf_iterator<char>(saved)), {});
   saved.close();
@@ -65,7 +65,7 @@ TEST_CASE("SoundFont project and instrument files retain identities without runt
   invalid.replace(start, invalid.find('\n', start) - start, "- Sound controls: 0 99999 -1 -1 -1 -1 -1 -1 -1");
   { std::ofstream rewritten(path); rewritten << invalid; }
   CHECK(instrumentLoad(q.get(), path.c_str(), 4) != 0);
-  auto typeLine = text.find("- Type: 30");
+  auto typeLine = text.find("- Type: 28");
   REQUIRE(typeLine != std::string::npos);
   text.replace(typeLine, 10, "- Type: 255");
   { std::ofstream rewritten(path); rewritten << text; }
@@ -233,7 +233,7 @@ TEST_CASE("SoundFont eight contextual effects preserve IDs default values and tr
   const auto* d=getInstrumentDefinition(i.type);REQUIRE(d->fxCount==8);
   auto playback=std::make_unique<PlaybackState>();playback->p=p.get();
   playback->tracks[0].note.instrument=0;playback->tracks[1].note.instrument=1;
-  CHECK(fxQCF==244);CHECK(fxFPT==fxEXT+1);CHECK(fxTotalCount<FX_ID_EMPTY);
+  CHECK(fxFPT==244);CHECK(fxQCF==fxNTH+1);CHECK(fxTotalCount<FX_ID_EMPTY);
   for(int n=0;n<8;++n) {
     int fx=d->fxList[n].fx;
     NativeFXInfo info{};REQUIRE(instrumentNativeFXInfo(&i,fx,&info));

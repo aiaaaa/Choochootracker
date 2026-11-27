@@ -68,6 +68,36 @@ void refreshWaveforms() {
 }
 }
 
+TEST_CASE_FIXTURE(VisualFixture, "Song top waveform draws changing audio and respects the display option") {
+  screensInitAll();
+  currentScreen = &screenSong;
+  appSettings.persistentWaveform = 1;
+  gfxSetContentRowOffset(2);
+  mockScopePixels.clear();
+  appDraw();
+  REQUIRE_FALSE(mockScopePixels.empty());
+  const auto silence = mockScopePixels;
+  std::vector<float> audio(1024 * 2);
+  for (int i = 0; i < 1024; ++i)
+    audio[2 * i] = audio[2 * i + 1] = 0.5f * sinf(i * 0.04f);
+  auto* monitor = chipnomadState->audioMonitor;
+  monitor->beginRender();
+  monitor->beginChunk(1024);
+  monitor->finishChunk(audio.data(), 1024, 48000);
+  monitor->publish();
+  appDraw();
+  CHECK(mockScopePixels != silence);
+  CHECK(gfxGetContentRowOffset() == 2);
+  appSettings.persistentWaveform = 0;
+  mockScopePixels.clear();
+  appDraw();
+  CHECK(mockScopePixels.empty());
+  appSettings.persistentWaveform = 1;
+  currentScreen = &screenChain;
+  appDraw();
+  CHECK(mockScopePixels.empty());
+}
+
 TEST_CASE_FIXTURE(VisualFixture, "Track display defaults to Detailed and round-trips each mode") {
   { std::ofstream f(settingsPath); f << "themeName: OldTheme\n"; }
   REQUIRE(settingsLoad() == 0);
@@ -127,6 +157,26 @@ TEST_CASE_FIXTURE(VisualFixture, "Personal boot screen migrates once to Night an
   }
 }
 
+TEST_CASE_FIXTURE(VisualFixture, "Background screen edits native effect controls") {
+  currentScreen = &screenBackgroundSettings;
+  screenBackgroundSettings.setup(0);
+  screenBackgroundSettings.fullRedraw();
+  ScreenData* table = mockScreenData;
+  REQUIRE(table != nullptr);
+  CHECK(table->rows == 9);
+  REQUIRE(table->onEdit(0, 0, CellEditAction::tap) == 1);
+  CHECK(appSettings.backgroundMode == BackgroundMode::solid);
+  REQUIRE(table->onEdit(0, 0, CellEditAction::increase) == 1);
+  CHECK(appSettings.backgroundMode == BackgroundMode::image);
+  REQUIRE(table->onEdit(0, 4, CellEditAction::increaseBig) == 1);
+  CHECK(appSettings.backgroundIntensity == 30);
+  REQUIRE(table->onEdit(0, 7, CellEditAction::increase) == 1);
+  CHECK(appSettings.backgroundResolution == BackgroundResolution::medium);
+  REQUIRE(table->onEdit(0, 8, CellEditAction::tap) == 1);
+  CHECK(appSettings.backgroundMode == BackgroundMode::solid);
+  CHECK(appSettings.backgroundIntensity == 25);
+}
+
 TEST_CASE_FIXTURE(VisualFixture, "Boot screen Graphics row toggles and saves without changing the theme") {
   appSettings.bootScreenNight = 0;
   currentScreen = &screenGraphicsSettings;
@@ -134,13 +184,13 @@ TEST_CASE_FIXTURE(VisualFixture, "Boot screen Graphics row toggles and saves wit
   screenGraphicsSettings.fullRedraw();
   ScreenData* table = mockScreenData;
   REQUIRE(table != nullptr);
-  REQUIRE(table->onEdit(0, 6, CellEditAction::tap) == 1);
-  table->drawField(0, 6, CellState::focus);
-  CHECK(std::string(mockGfxCells[10], 11) == "Boot screen");
-  CHECK(std::string(mockGfxCells[10] + 23, 8) == "Night   ");
+  REQUIRE(table->onEdit(0, 7, CellEditAction::tap) == 1);
+  table->drawField(0, 7, CellState::focus);
+  CHECK(std::string(mockGfxCells[11], 11) == "Boot screen");
+  CHECK(std::string(mockGfxCells[11] + 23, 8) == "Night   ");
   REQUIRE(settingsLoad() == 0);
   CHECK(appSettings.bootScreenNight == 1);
-  REQUIRE(table->onEdit(0, 6, CellEditAction::tap) == 1);
+  REQUIRE(table->onEdit(0, 7, CellEditAction::tap) == 1);
   REQUIRE(settingsLoad() == 0);
   CHECK(appSettings.bootScreenNight == 0);
 }
@@ -152,15 +202,15 @@ TEST_CASE_FIXTURE(VisualFixture, "Cursor Graphics row switches between line and 
   screenGraphicsSettings.fullRedraw();
   ScreenData* table = mockScreenData;
   REQUIRE(table != nullptr);
-  table->drawField(0, 7, CellState::normal);
-  CHECK(std::string(mockGfxCells[11], 6) == "Cursor");
-  CHECK(std::string(mockGfxCells[11] + 23, 8) == "Line    ");
-  REQUIRE(table->onEdit(0, 7, CellEditAction::tap) == 1);
-  table->drawField(0, 7, CellState::focus);
-  CHECK(std::string(mockGfxCells[11] + 23, 8) == "Brackets");
+  table->drawField(0, 8, CellState::normal);
+  CHECK(std::string(mockGfxCells[12], 6) == "Cursor");
+  CHECK(std::string(mockGfxCells[12] + 23, 8) == "Line    ");
+  REQUIRE(table->onEdit(0, 8, CellEditAction::tap) == 1);
+  table->drawField(0, 8, CellState::focus);
+  CHECK(std::string(mockGfxCells[12] + 23, 8) == "Brackets");
   REQUIRE(settingsLoad() == 0);
   CHECK(appSettings.cursorBrackets == 1);
-  REQUIRE(table->onEdit(0, 7, CellEditAction::tap) == 1);
+  REQUIRE(table->onEdit(0, 8, CellEditAction::tap) == 1);
   REQUIRE(settingsLoad() == 0);
   CHECK(appSettings.cursorBrackets == 0);
   { std::ofstream f(settingsPath); f << "cursorBrackets: 2\n"; }
@@ -178,37 +228,37 @@ TEST_CASE_FIXTURE(VisualFixture, "Battery and playback Graphics controls persist
   screenGraphicsSettings.fullRedraw();
   ScreenData* table = mockScreenData;
   REQUIRE(table != nullptr);
-  CHECK(table->rows == 12);
+  CHECK(table->rows == 13);
   gfxClear();
   for (int row = 0; row < table->rows; ++row) table->drawField(0, row, CellState::normal);
-  for (int y : {4, 9}) CHECK(std::string(mockGfxCells[y], 31) == std::string(31, ' '));
-  CHECK(std::string(mockGfxCells[12], 12) == "Battery info");
-  CHECK(std::string(mockGfxCells[14], 15) == " - Rows per bar");
-  CHECK(std::string(mockGfxCells[15], 16) == " - Ticks per row");
-  table->drawCursor(0, 10);
-  CHECK(mockCursorY == 14);
-  REQUIRE(table->onEdit(0, 8, CellEditAction::tap) == 1);
+  for (int y : {5, 10}) CHECK(std::string(mockGfxCells[y], 31) == std::string(31, ' '));
+  CHECK(std::string(mockGfxCells[13], 12) == "Battery info");
+  CHECK(std::string(mockGfxCells[15], 15) == " - Rows per bar");
+  CHECK(std::string(mockGfxCells[16], 16) == " - Ticks per row");
+  table->drawCursor(0, 11);
+  CHECK(mockCursorY == 15);
   REQUIRE(table->onEdit(0, 9, CellEditAction::tap) == 1);
-  REQUIRE(table->onEdit(0, 10, CellEditAction::decrease) == 1);
-  REQUIRE(table->onEdit(0, 11, CellEditAction::increase) == 1);
+  REQUIRE(table->onEdit(0, 10, CellEditAction::tap) == 1);
+  REQUIRE(table->onEdit(0, 11, CellEditAction::decrease) == 1);
+  REQUIRE(table->onEdit(0, 12, CellEditAction::increase) == 1);
   CHECK(appSettings.batteryInfoMode == 1);
   CHECK(appSettings.playbackCounterMode == 1);
   CHECK(appSettings.playbackBarRows == 15);
   CHECK(appSettings.playbackBarTicks == 7);
-  table->drawField(0, 8, CellState::focus);
-  CHECK(std::string(mockGfxCells[12] + 23, 7) == "Time   ");
   table->drawField(0, 9, CellState::focus);
-  CHECK(std::string(mockGfxCells[13] + 23, 4) == "Time");
+  CHECK(std::string(mockGfxCells[13] + 23, 7) == "Time   ");
+  table->drawField(0, 10, CellState::focus);
+  CHECK(std::string(mockGfxCells[14] + 23, 4) == "Time");
   REQUIRE(settingsLoad() == 0);
   CHECK(appSettings.batteryInfoMode == 1);
   CHECK(appSettings.playbackCounterMode == 1);
   CHECK(appSettings.playbackBarRows == 15);
   CHECK(appSettings.playbackBarTicks == 7);
-  REQUIRE(table->onEdit(0, 8, CellEditAction::tap) == 1);
+  REQUIRE(table->onEdit(0, 9, CellEditAction::tap) == 1);
   CHECK(appSettings.batteryInfoMode == 2);
-  table->drawField(0, 8, CellState::focus);
-  CHECK(std::string(mockGfxCells[12] + 23, 7) == "Percent");
-  REQUIRE(table->onEdit(0, 8, CellEditAction::tap) == 1);
+  table->drawField(0, 9, CellState::focus);
+  CHECK(std::string(mockGfxCells[13] + 23, 7) == "Percent");
+  REQUIRE(table->onEdit(0, 9, CellEditAction::tap) == 1);
   CHECK(appSettings.batteryInfoMode == 0);
   { std::ofstream f(settingsPath); f << "batteryInfoMode: 3\nplaybackCounterMode: 3\nplaybackBarRows: 0\nplaybackBarTicks: 255\n"; }
   REQUIRE(settingsLoad() == 0);
@@ -244,6 +294,18 @@ TEST_CASE_FIXTURE(VisualFixture, "Battery overlay formats power state and aligns
   mockPowerInfo = {PowerState::noBattery, -1, -1};
   appDraw();
   CHECK(std::string(mockGfxCells[1] + 34, 6) == "      ");
+
+  appResetBatteryInfo();
+  mockPowerNowSeconds = 240;
+  mockPowerInfo = {PowerState::unknown, 65, -1};
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "  3h54");
+  appSettings.batteryInfoMode = 2;
+  appResetBatteryInfo();
+  mockPowerInfo = {PowerState::noBattery, 65, -1};
+  mockPowerNowSeconds = 300;
+  appDraw();
+  CHECK(std::string(mockGfxCells[1] + 34, 6) == "   65%");
 }
 
 TEST_CASE_FIXTURE(VisualFixture, "Battery time learns actual discharge and resets stale estimates") {
@@ -290,10 +352,15 @@ TEST_CASE_FIXTURE(VisualFixture, "Playback counter holds at stop and resets on t
   gfxClear();
   auto& status = chipnomadState->uiPlaybackStatus;
   status.isPlaying = 0;
+  status.transportPlaying = 0;
   appDraw();
   CHECK(std::string(mockGfxCells[2] + 34, 6) == "000:0 ");
 
   status.isPlaying = 1;
+  status.playbackTickMicros = 500000;
+  appDraw();
+  CHECK(std::string(mockGfxCells[2] + 34, 6) == "000:0 ");
+  status.transportPlaying = 1;
   status.midiClockTicks = 0;
   status.playbackTickMicros = 1000000;
   appDraw();
@@ -313,6 +380,7 @@ TEST_CASE_FIXTURE(VisualFixture, "Playback counter holds at stop and resets on t
   appDraw();
   CHECK(std::string(mockGfxCells[2] + 34, 6) == "00:03 ");
   status.isPlaying = 0;
+  status.transportPlaying = 0;
   status.midiClockTicks = 0;
   status.playbackTickMicros = 6000000;
   appDraw();
@@ -322,6 +390,7 @@ TEST_CASE_FIXTURE(VisualFixture, "Playback counter holds at stop and resets on t
   CHECK(std::string(mockGfxCells[2] + 34, 6) == "00:05 ");
 
   status.isPlaying = 1;
+  status.transportPlaying = 1;
   status.playbackTickMicros = 10000000;
   appDraw();
   CHECK(std::string(mockGfxCells[2] + 34, 6) == "00:00 ");
@@ -400,6 +469,26 @@ TEST_CASE_FIXTURE(VisualFixture, "Detailed voice display includes waveform and e
   voice.active = 0;
   refreshWaveforms();
   CHECK(blank(waveformDisplayGetBitmap(0)));
+}
+
+TEST_CASE_FIXTURE(VisualFixture, "Song waveform expands the existing track image without losing samples") {
+  chipnomadState->project.instruments[0].type = InstrumentType::Braids;
+  chipnomadState->uiPlaybackStatus.tracks[0].note.instrument = 0;
+  auto& voice = chipnomadState->voiceMonitors[0];
+  voice.active = 1;
+  voice.envelope = 1;
+  std::fill_n(voice.samples, VOICE_MONITOR_SAMPLES, 0.25f);
+  refreshWaveforms();
+  Bitmap* original = waveformDisplayGetBitmap(0);
+  Bitmap* wide = waveformDisplayGetSongBitmap(0);
+  REQUIRE(original != nullptr);
+  REQUIRE(wide != nullptr);
+  REQUIRE(wide->widthPixels == original->widthPixels * 3);
+  REQUIRE(wide->heightPixels == original->heightPixels);
+  for (int y = 0; y < wide->heightPixels; ++y)
+    for (int x = 0; x < wide->widthPixels; ++x)
+      CHECK(wide->data[y * wide->widthPixels + x] ==
+            original->data[y * original->widthPixels + x / 3]);
 }
 
 TEST_CASE_FIXTURE(VisualFixture, "AY Detailed display reads its own track and includes noise and envelope") {

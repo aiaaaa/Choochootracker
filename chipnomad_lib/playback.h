@@ -7,6 +7,7 @@
 #include "playback_chips.h"
 #include "playback_modulation.h"
 #include "chord.h"
+#include "playback_blend.h"
 
 struct ChipNomadState;
 
@@ -29,13 +30,35 @@ enum class LiveQueueAction : uint8_t {
   stopUrgent,
 };
 
+struct PlaybackRepeatState {
+  FXCell last;
+  int8_t increment;
+  uint8_t active;
+  uint8_t limited;
+  uint8_t limit;
+};
+
+struct PlaybackEuclideanState {
+  uint8_t active;
+  uint8_t pulses;
+  uint8_t length;
+  uint8_t step;
+};
+
 struct PlaybackTableState {
   uint8_t tableIdx;
   uint8_t baseSpeed;
   uint8_t rows[4];
   uint8_t counters[4];
   uint8_t speed[4];
+  uint32_t loopCount[4];
   uint8_t fxAuxState[16][4]; // Used for stateful effects like HOP
+  FXId heldCommand[4];
+  PlaybackFXState heldFX[4];
+  PlaybackRepeatState repeat[4];
+  FXCell currentFX[4];
+  PlaybackBlendState blend[4];
+  uint8_t blendNextRow[4];
 };
 
 struct PlaybackNoteState {
@@ -78,6 +101,7 @@ struct PlaybackTrackQueue {
   int phraseRow;
   int loop;
   LiveQueueAction liveAction;
+  int8_t liveReference;
 };
 
 // Sound controls an engine reports back after applying commands and
@@ -106,6 +130,11 @@ struct PlaybackTrackState {
   uint8_t pendingGrooveIdx; // For GGR synchronization
 
   int frameCounter;
+  uint8_t midiHeld;
+  uint8_t midiPending; // 1 = Note On, 2 = Note Off.
+  uint8_t midiPitch;
+  uint8_t midiInstrument;
+  uint8_t midiVelocity;
 
   InsertAutomation inserts;
   uint32_t insertReset;
@@ -122,6 +151,12 @@ struct PlaybackTrackState {
   uint32_t conditionVisits[16];
   uint32_t conditionRandom;
   uint16_t conditionPhrase;
+  PlaybackRepeatState repeat[3];
+  PlaybackBlendState blend[3];
+  uint32_t blendNextPosition;
+  PlaybackEuclideanState euclidean;
+  uint8_t modulationEvents;
+  uint8_t modulationPreTriggerEvents;
 
   // What the engine last played for liveInstrument's sound controls.
   uint8_t liveInstrument;
@@ -132,7 +167,7 @@ struct PlaybackTrackState {
   uint8_t chordVoiceCount;
   uint8_t chordPitchBase[CHORD_MAX_VOICES];
   uint8_t chordPitchFinal[CHORD_MAX_VOICES];
-  // Cached phrase row data
+  // Cached phrase row, including resolved REP/RTO values for DEL.
   PhraseRow currentPhraseRow;
   // FX auxillary state data for the phrase (used by HOP)
   uint8_t fxAuxState[16][3];
@@ -171,7 +206,8 @@ struct PlaybackTrackState {
 };
 
 int playbackSequenceBypasses(const PlaybackTrackState* track, SequenceSource source);
-int16_t playbackSequenceGateOutput(const Modulation* modulation, uint32_t ticks);
+int16_t playbackSequenceGateOutput(const Modulation* modulation, uint32_t ticks,
+                                   const uint8_t (*wavetables)[32] = nullptr);
 
 struct MidiCCRuntime {
   uint8_t active;
@@ -215,8 +251,12 @@ struct StopRange {
 
 struct PlaybackState {
   Project* p;
+  const PreparedBlends* blends;
+  BlendError blendError;
+  uint32_t blendErrorCount;
   PlaybackTrackState tracks[PROJECT_MAX_TRACKS];
   PlaybackTrackState layerTracks[PROJECT_MAX_TRACKS][INSTRUMENT_LAYER_COUNT];
+  uint8_t layerTrackMask;
   PlaybackChipState chips[PROJECT_MAX_CHIPS];
   PlaybackChipState layerChips[PROJECT_MAX_VOICE_OWNERS];
   uint8_t trackEnabled[PROJECT_MAX_TRACKS];
@@ -228,6 +268,8 @@ struct PlaybackState {
   uint8_t scaleRoot;
   ScalePreset scalePreset;
   uint8_t scaleFXCommandSeen;
+  uint8_t phraseBoundaryMask;
+  uint8_t chainBoundaryMask;
   MidiCCRuntime midiCC[PROJECT_MAX_INSTRUMENTS][16];
 };
 
@@ -275,6 +317,7 @@ void playbackInit(PlaybackState* state, Project* project);
  * @return 1 if any track is playing, 0 if all tracks are stopped
  */
 int playbackIsPlaying(PlaybackState* state);
+int playbackTransportIsPlaying(const PlaybackState* state);
 
 /**
  * Starts song playback from the specified position
@@ -350,6 +393,10 @@ void playbackStop(PlaybackState* state);
  * @param instrument Instrument to use
  */
 void playbackPreviewNote(PlaybackState* state, int trackIdx, uint8_t note, uint8_t instrument);
+// External notes override the sound, never the sequencer's position or transport.
+void playbackMidiInput(PlaybackState* state, int trackIdx, uint8_t note, uint8_t instrument, uint8_t velocity);
+// Initializes only changed MIDI tracks; does not advance the sequencer.
+uint8_t playbackApplyPendingMidiInput(PlaybackState* state);
 
 /**
  * Stops preview playback on a specific track

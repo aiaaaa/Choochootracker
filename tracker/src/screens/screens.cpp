@@ -5,8 +5,10 @@
 #include <stdarg.h>
 #include <string.h>
 #include "screens.h"
+#include "edit_history.h"
 #include "field_style.h"
 #include "screen_settings.h"
+#include "screen_project.h"
 #include "screen_audio_input.h"
 #include "../audio_input_manager.h"
 #include "screen_export.h"
@@ -16,6 +18,9 @@
 #include "utils.h"
 #include "copy_paste.h"
 #include "screen_instrument.h"
+#include "screen_groovebox.h"
+#include "audio_manager.h"
+#include "file_browser.h"
 
 const AppScreen* currentScreen = NULL;
 static ScreenData* touchScreenData = NULL;
@@ -48,8 +53,15 @@ void drawScreenMap() {
 #endif
   ScreenOverlayCoordinates overlay;
   // Native preset lists use the popup area through the footer.
-  if (currentScreen == &screenSelectionPopup) return;
+  if (currentScreen == &screenSelectionPopup || currentScreen == &screenMidiCC) return;
   const static int smY = 15;
+  const bool compact = canonicalSimplifiedActive &&
+    chipnomadState->project.viewMode == ViewMode::classic;
+  const int mixerX = compact ? 35 : 34;
+  const int songX = compact ? 36 : 35;
+  const bool projectScreen = currentScreen == &screenProject ||
+    currentScreen == &screenProjectTuning ||
+    currentScreen == &screenSyncOut;
 
   const ColorScheme cs = appSettings.colorScheme;
   gfxSetBgColor(cs.background);
@@ -57,14 +69,16 @@ void drawScreenMap() {
   gfxClearRect(34, smY - 1, 6, 6);
 
   // Core screens
-  gfxPrint(34, smY + 1, "MSCPIT");
+  gfxPrint(mixerX, smY + 1, grooveboxEditorActive &&
+    chipnomadState->project.viewMode == ViewMode::classic ? "MSG IT" :
+    compact ? "MSPIT" : "MSCPIT");
 
   // Additional screens
   if (currentScreen == &screenMixer || (currentScreen == &screenInsertFX && screenInsertFXIsMaster())) {
-    gfxPrint(34, smY, "R");
-    gfxPrint(34, smY + 2, "D");
-  } else if (currentScreen == &screenSong || currentScreen == &screenProject || currentScreen == &screenSettings) {
-    gfxPrint(35, smY, "P");
+    gfxPrint(mixerX, smY, "R");
+    gfxPrint(mixerX, smY + 2, "D");
+  } else if (currentScreen == &screenSong || projectScreen || currentScreen == &screenSettings) {
+    gfxPrint(songX, smY, "P");
   } else if (currentScreen == &screenPhrase || currentScreen == &screenGroove) {
     gfxPrint(37, smY, "G");
   } else if (currentScreen == &screenInstrument || currentScreen == &screenSampleSettings || currentScreen == &screenFMEdit || currentScreen == &screenSIDEdit || currentScreen == &screenMonkEdit || currentScreen == &screenSoundFontEdit || sq80Editor ||
@@ -78,17 +92,17 @@ void drawScreenMap() {
   }
 
   // Show Settings below Song
-  if (currentScreen == &screenSong || currentScreen == &screenProject || currentScreen == &screenSettings) {
-    gfxPrint(35, smY + 2, "S");
+  if (currentScreen == &screenSong || projectScreen || currentScreen == &screenSettings) {
+    gfxPrint(songX, smY + 2, "S");
   }
 
   // Highlight current screen
   gfxSetFgColor(cs.textDefault);
   if (currentScreen == &screenMixer || (currentScreen == &screenInsertFX && screenInsertFXIsMaster())) {
     int page = screenMixerGetPage();
-    gfxPrint(34, smY + (page == 1 ? 0 : page == 2 ? 2 : 1), page == 1 ? "R" : page == 2 ? "D" : "M");
+    gfxPrint(mixerX, smY + (page == 1 ? 0 : page == 2 ? 2 : 1), page == 1 ? "R" : page == 2 ? "D" : "M");
   } else if (currentScreen == &screenSong) {
-    gfxPrint(35, smY + 1, "S");
+    gfxPrint(songX, smY + 1, "S");
   } else if (currentScreen == &screenChain) {
     gfxPrint(36, smY + 1, "C");
   } else if (currentScreen == &screenPhrase) {
@@ -105,12 +119,12 @@ void drawScreenMap() {
     gfxPrint(39, smY + 1, "T");
   } else if (currentScreen == &screenAYWavetable) {
     gfxPrint(39, smY + 2, "W");
-  } else if (currentScreen == &screenProject) {
-    gfxPrint(35, smY, "P");
+  } else if (projectScreen) {
+    gfxPrint(songX, smY, "P");
   } else if (currentScreen == &screenGroove) {
     gfxPrint(37, smY, "G");
   } else if (currentScreen == &screenSettings) {
-    gfxPrint(35, smY + 2, "S");
+    gfxPrint(songX, smY + 2, "S");
   }
 }
 
@@ -118,13 +132,25 @@ void screenSetup(const AppScreen* screen, int input) {
 #ifdef CHOOCHOO_EXPERIMENTAL_MOD_LUCKY
   if (currentScreen == &screenSettings && screen != &screenSettings) modLucky::service().leave();
 #endif
+  if (canonicalSimplifiedActive && chipnomadState &&
+      chipnomadState->project.viewMode == ViewMode::classic && screen == &screenChain)
+    screen = &screenPhrase;
+  if (grooveboxEditorActive && chipnomadState &&
+      chipnomadState->project.viewMode == ViewMode::classic &&
+      (screen == &screenChain || screen == &screenPhrase)) {
+    screen = &screenGroovebox;
+    input = *pSongRow;
+  }
   touchScreenData = NULL;
   pendingScreen = screen;
   pendingScreenInput = input;
 }
 
-void screenDraw() {
+void screenApplyPending() {
   if (pendingScreen != NULL) {
+    if (pendingScreen != currentScreen &&
+        (selectionPopupHasMidiPreview() || fileBrowserHasMidiPreview()))
+      audioManager.stopSamplePreview();
     currentScreen = pendingScreen;
     gfxSetContentRowOffset(screenScopeRows(currentScreen));
     currentScreen->setup(pendingScreenInput);
@@ -133,18 +159,21 @@ void screenDraw() {
     gfxSetCursorBrackets(appSettings.cursorBrackets);
     gfxClearRect(0, 0, 40, 20);
     currentScreen->fullRedraw();
-    if (currentScreen != &screenTitle)
+    if (currentScreen != &screenTitle && currentScreen != &screenGroovebox)
       drawScreenMap();
 
     pendingScreen = NULL;
   }
+}
 
+void screenDraw() {
+  screenApplyPending();
   // The character picker owns the whole canvas.  Live screen updates (for
   // example an instrument waveform during playback) must not paint over it.
   if (charEditIsOpen()) return;
 
   currentScreen->draw();
-  if (currentScreen != &screenTitle)
+  if (currentScreen != &screenTitle && currentScreen != &screenGroovebox)
     drawScreenMap();
 
   ScreenOverlayCoordinates overlay;
@@ -219,6 +248,7 @@ void screenClearMessage(void) {
 
 void screensInitAll(void) {
   screenSong.init();
+  screenGroovebox.init();
   screenChain.init();
   screenPhrase.init();
   screenTable.init();
@@ -356,6 +386,13 @@ static int screenTouchCellAt(int col, int row, int* targetCol, int* targetRow) {
     return 1;
   }
 #endif
+  if (currentScreen == &screenMidiCC) {
+    int mappingRow = touchScreenData->topRow + row - 2;
+    if (col < 0 || col >= 40 || row < 2 || row >= 18 || mappingRow >= touchScreenData->rows) return 0;
+    if (targetCol) *targetCol = col < 4 ? 0 : col < 8 ? 1 : col < 14 ? 2 : 3;
+    if (targetRow) *targetRow = mappingRow;
+    return 1;
+  }
   if (currentScreen == &screenMixer && screenMixerGetPage() == 0 && row == 12) {
     int column = col <= 8 ? 0 : col >= 12 && col <= 13 ? 1 : col >= 20 && col <= 29 ? 2 : -1;
     if (column < 0) return 0;
@@ -423,23 +460,28 @@ static int screenTouchCellAt(int col, int row, int* targetCol, int* targetRow) {
     return 1;
   }
   if (currentScreen == &screenGraphicsSettings) {
-    const int fieldY[] = {2, 3, 5, 6, 7, 8, 10, 12, 13, 14};
-    const int widths[] = {16, 9, 26, 13, 30, 0, 31, 31, 31, 31};
+    const int fieldY[] = {2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16};
+    const int widths[] = {16, 9, 10, 26, 13, 30, 0, 31, 31, 31, 31, 31, 31};
     int field = -1;
-    for (int i = 0; i < 10; ++i) if (row == fieldY[i]) field = i;
+    for (int i = 0; i < 13; ++i) if (row == fieldY[i]) field = i;
     if (field < 0 || col < 0 || col >= widths[field]) return 0;
     if (targetCol) *targetCol = 0;
     if (targetRow) *targetRow = field;
     return 1;
   }
+  if (currentScreen == &screenBackgroundSettings) {
+    const int fieldY[] = {2, 3, 5, 6, 8, 9, 10, 12};
+    int field = -1;
+    for (int i = 0; i < 8; ++i) if (row == fieldY[i]) field = i;
+    if (field < 0 || col < 0 || col >= 31) return 0;
+    if (targetCol) *targetCol = 0;
+    if (targetRow) *targetRow = field;
+    return 1;
+  }
   if (currentScreen == &screenProject) {
-    // Field y-coordinates: row 0 buttons at y=3, File/Title/Author at
-    // y=5/6/7, Linear pitch y=9, Clock source y=10, Tempo y=11,
-    // Pitch table y=12, Scale y=13.
-    const int fieldY[] = {3, 5, 6, 7, 9, 10, 11, 12, 13};
     int field = -1, column = 0;
-    for (unsigned i = 0; i < sizeof(fieldY) / sizeof(fieldY[0]); ++i)
-      if (row == fieldY[i]) field = i;
+    for (int i = 0; i < touchScreenData->rows; ++i)
+      if (row == projectRowY(i)) field = i;
     if (field < 0) return 0;
     if (field == 0) {
       const int x[] = {7, 12, 17, 21, 28}, width[] = {4, 4, 3, 6, 6};
@@ -449,12 +491,23 @@ static int screenTouchCellAt(int col, int row, int* targetCol, int* targetRow) {
     } else if (field <= 3) {
       column = col - 7;
       if (column < 0 || column >= touchScreenData->getColumnCount(field)) return 0;
-    } else if (field == 8) {
-      if (col < 0 || col >= 5) return 0;
+    } else if (field == 4 && col >= 21 && col < 26) {
+      column = 1;
+    } else if (field >= 6) {
+      if (col < 0 || col >= 34) return 0;
     } else {
       if (col < 13 || col >= 34) return 0;
     }
     if (targetCol) *targetCol = column;
+    if (targetRow) *targetRow = field;
+    return 1;
+  }
+  if (currentScreen == &screenProjectTuning ||
+      currentScreen == &screenSyncOut) {
+    const int field = row - 2;
+    if (field < 0 || field >= touchScreenData->rows || col < 0 || col >= 34) return 0;
+    if (touchScreenData->isCellValid && !touchScreenData->isCellValid(0, field)) return 0;
+    if (targetCol) *targetCol = 0;
     if (targetRow) *targetRow = field;
     return 1;
   }
@@ -596,18 +649,22 @@ static int screenTouchCellAt(int col, int row, int* targetCol, int* targetRow) {
 }
 
 int screenTouchTap(int col, int row) {
+  EditHistoryScope history("Touch edit");
   row -= screenScopeRows(currentScreen);
   int targetCol, targetRow;
   if (!screenTouchCellAt(col, row, &targetCol, &targetRow)) return 0;
+  if (currentScreen == &screenSong) screenSongRememberSelected();
   touchScreenData->cursorCol = targetCol;
   touchScreenData->cursorRow = targetRow;
   // Button cells activate on the tap itself; value cells only select so
   // touch adjustment keeps working.
   if (touchScreenData->isButtonCell &&
       touchScreenData->isButtonCell(targetCol, targetRow)) {
+    if (currentScreen == &screenInstrument && !editHistoryCaptureModel(cInstrument)) return 1;
     touchScreenData->onEdit(targetCol, targetRow, CellEditAction::tap);
   }
-  screenFullRedraw(touchScreenData);
+  // A button may open another screen, which clears touchScreenData.
+  if (touchScreenData) screenFullRedraw(touchScreenData);
   return 1;
 }
 
@@ -1011,7 +1068,7 @@ void setCellColor(CellState state, int isEmpty, int hasContent) {
       gfxSetFgColor(cs.selection);
     }
   } else if (state == CellState::focus) {
-    gfxSetFgColor(cs.textDefault);
+    gfxSetFgColor(cs.cursor);
   } else if (isEmpty) {
     gfxSetFgColor(cs.textEmpty);
   } else if (hasContent) {

@@ -1,8 +1,275 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ChooChooTracker User Manual</title><style>
 :root{color-scheme:dark;font:16px/1.55 system-ui,sans-serif;background:#07101f;color:#d7dce8}
 *{box-sizing:border-box}body{margin:0}a{color:#83d9ff}header{border-bottom:1px solid #294560;background:#0b1930;padding:1.2rem max(1.25rem,calc((100vw - 1160px)/2));position:sticky;top:0;z-index:2}header a{color:#ffd665;text-decoration:none;font-weight:700}.menu-toggle{display:none}.layout{max-width:1160px;margin:auto;display:grid;grid-template-columns:13rem minmax(0,1fr);gap:3rem;padding:2rem 1.25rem 5rem}nav{position:sticky;top:5rem;align-self:start;max-height:calc(100vh - 6rem);overflow:auto}nav details{margin-bottom:.25rem}nav summary{cursor:pointer;color:#ffd665;font-size:.85rem}nav summary a{color:inherit;text-decoration:none}nav a{display:block;padding:.25rem 0;text-decoration:none;font-size:.85rem}.level-3{margin-left:1rem}main{max-width:52rem;min-width:0}h1{font-size:clamp(2rem,5vw,3.5rem);line-height:1.1;color:#ffd665;margin:0 0 2rem}h2{font-size:clamp(1.6rem,3vw,2.2rem);line-height:1.2;color:#ffd665;border-bottom:1px solid #294560;margin:4rem 0 1.25rem;padding-bottom:.45rem;scroll-margin-top:5rem}h3{font-size:1.35rem;color:#83d9ff;margin:2.5rem 0 .75rem;scroll-margin-top:5rem}h4{font-size:1.1rem;color:#ffb199;margin:2rem 0 .5rem;scroll-margin-top:5rem}p,li{max-width:75ch}table{border-collapse:collapse;display:block;max-width:100%;overflow:auto;margin:1rem 0}th,td{border:1px solid #294560;padding:.45rem .6rem;text-align:left;vertical-align:top}th{background:#10284a;color:#ffd665}code{background:#10284a;color:#b9efff;padding:.08rem .25rem}pre{background:#030814;padding:1rem;overflow:auto}blockquote{border-left:3px solid #83d9ff;margin:1rem 0;padding-left:1rem;color:#b6c5d8}@media(max-width:760px){header{position:sticky;display:flex;align-items:center;justify-content:space-between;padding:.8rem 1rem}.menu-toggle{display:block;border:1px solid #52799b;border-radius:.25rem;background:#10284a;color:#d7dce8;padding:.35rem .55rem;font:inherit;font-size:.85rem}.layout{display:block;padding:1rem}.layout nav{display:none}.menu-open .layout nav{display:block;position:fixed;z-index:3;top:3.7rem;bottom:0;left:0;width:min(20rem,88vw);max-height:none;margin:0;padding:1rem;background:#0b1930;border-right:1px solid #294560;box-shadow:1rem 0 2rem #0008;columns:1}.menu-open .layout nav a{padding:.45rem 0}h2{margin-top:3rem}}
-</style></head><body><header><a href="#top">ChooChooTracker — User Manual</a><button class="menu-toggle" aria-controls="toc" aria-expanded="false">&#9776; Contents</button></header><div class="layout"><nav id="toc" aria-label="Chapters"><details><summary><a href="#1-installation-and-files">1. Installation and files</a></summary><a class="level-3" href="#arkos-portmaster">ArkOS / PortMaster</a><a class="level-3" href="#miyoo-mini-mini-plus-onion-os">Miyoo Mini / Mini Plus (Onion OS)</a><a class="level-3" href="#raspberry-pi-os-64-bit">Raspberry Pi OS 64-bit</a><a class="level-3" href="#windows">Windows</a><a class="level-3" href="#web">Web</a><a class="level-3" href="#directory-configuration">Directory configuration</a></details><details><summary><a href="#2-controls">2. Controls</a></summary><a class="level-3" href="#navigation">Navigation</a><a class="level-3" href="#selection-and-clipboard">Selection and clipboard</a><a class="level-3" href="#playback">Playback</a></details><details><summary><a href="#3-song-structure-and-screen-map">3. Song structure and screen map</a></summary><a class="level-3" href="#optional-16x24-fonts-and-nostromoamberda2">Optional 16x24 fonts and NostromoAmberDa2</a><a class="level-3" href="#project-page-spacing">Project page spacing</a><a class="level-3" href="#audio-display-telemetry">Audio display telemetry</a><a class="level-3" href="#persistent-waveform">Persistent waveform</a><a class="level-3" href="#playback-piano">Playback piano</a><a class="level-3" href="#mixer-meters">Mixer meters</a></details><details><summary><a href="#4-song-chain-and-phrase">4. Song, Chain and Phrase</a></summary><a class="level-3" href="#song">Song</a><a class="level-3" href="#chain">Chain</a><a class="level-3" href="#phrase">Phrase</a><a class="level-3" href="#controls">Controls</a><a class="level-3" href="#key-jazz-desktop-only">Key jazz (desktop only)</a></details><details><summary><a href="#5-instruments">5. Instruments</a></summary><a class="level-3" href="#controls">Controls</a><a class="level-3" href="#eq">EQ</a><a class="level-3" href="#ay-classic-ay-plus-and-ay-sample">AY Classic, AY Plus and AY Sample</a><a class="level-3" href="#braids">Braids</a><a class="level-3" href="#achchid">aChChid</a><a class="level-3" href="#bogie">Bogie</a><a class="level-3" href="#sintered">Sintered</a><a class="level-3" href="#monksynth">MonkSynth</a><a class="level-3" href="#mme">MME</a><a class="level-3" href="#audio-in">Audio in</a><a class="level-3" href="#layer">Layer</a><a class="level-3" href="#midi-out">MIDI Out</a><a class="level-3" href="#subtractive-engines">Subtractive engines</a></details><details><summary><a href="#6-modulation-and-motion-recording">6. Modulation and motion recording</a></summary><a class="level-3" href="#motion-recording">Motion recording</a></details><details><summary><a href="#7-tables">7. Tables</a></summary><a class="level-3" href="#retrigger-mode">Retrigger mode</a><a class="level-3" href="#copy-fx-between-phrase-and-table">Copy FX between Phrase and Table</a><a class="level-3" href="#controls">Controls</a></details><details><summary><a href="#8-other-screens">8. Other screens</a></summary><a class="level-3" href="#instrument-pool">Instrument Pool</a><a class="level-3" href="#ay-wavetable">AY Wavetable</a></details><details><summary><a href="#9-tracker-fx">9. Tracker FX</a></summary><a class="level-3" href="#scale-automation">Scale automation</a><a class="level-3" href="#chords">Chords</a><a class="level-3" href="#sequencer-fx">Sequencer FX</a><a class="level-3" href="#audio-fx-sends">Audio FX sends</a><a class="level-3" href="#adsr-trigger-fx">ADSR / Trigger FX</a><a class="level-3" href="#modulation-fx">Modulation FX</a><a class="level-3" href="#braids-fx">Braids FX</a><a class="level-3" href="#achchid-fx">aChChid FX</a><a class="level-3" href="#bogie-fx">Bogie FX</a><a class="level-3" href="#sintered-fx">Sintered FX</a><a class="level-3" href="#midi-out-fx">MIDI Out FX</a><a class="level-3" href="#plaits-fx">Plaits FX</a><a class="level-3" href="#sample-fx">Sample FX</a><a class="level-3" href="#ay-fx-shared-by-ay-instruments">AY FX shared by AY instruments</a><a class="level-3" href="#ay-classic-only-fx">AY Classic-only FX</a><a class="level-3" href="#ay-plus-fx">AY Plus FX</a><a class="level-3" href="#ay-sample-fx">AY Sample FX</a></details><details><summary><a href="#10-mixer-reverb-and-delay">10. Mixer, Reverb and Delay</a></summary><a class="level-3" href="#auto-mix">Auto Mix</a><a class="level-3" href="#clouds-reverb">Clouds Reverb</a><a class="level-3" href="#ping-pong-delay">Ping-pong Delay</a></details><details><summary><a href="#11-project-screen">11. Project screen</a></summary><a class="level-3" href="#export-location">Export location</a><a class="level-3" href="#scale-quantize">Scale / Quantize</a></details><details><summary><a href="#12-settings">12. Settings</a></summary></details><details><summary><a href="#13-performance-and-troubleshooting">13. Performance and troubleshooting</a></summary><a class="level-3" href="#cpu">CPU</a><a class="level-3" href="#no-sound">No sound</a><a class="level-3" href="#input-feels-wrong">Input feels wrong</a></details><details><summary><a href="#14-midi">14. MIDI</a></summary></details><details><summary><a href="#15-credits-and-licensing">15. Credits and licensing</a></summary></details><details><summary><a href="#track-insert-effects">Track insert effects</a></summary><a class="level-3" href="#make-a-kick-pump-the-mix-or-another-track">Make a kick pump the mix or another track</a><a class="level-3" href="#formant">FORMANT</a><a class="level-3" href="#native-opll-and-vrc7-instruments-development">Native OPLL and VRC7 instruments (development)</a><a class="level-3" href="#adlib-opl2-and-opl3-development">AdLib / OPL2 and OPL3 (development)</a><a class="level-3" href="#sega-psg-and-game-boy-native-instruments-development">Sega PSG and Game Boy native instruments (development)</a><a class="level-3" href="#dx7-fm-development">DX7 FM (development)</a><a class="level-3" href="#portable-factory-collections-and-user-presets">Portable factory collections and USER presets</a><a class="level-3" href="#native-chip-controls">Native chip controls</a><a class="level-3" href="#handheld-workload-guidance-for-native-chips">Handheld workload guidance for native chips</a><a class="level-3" href="#sid-instruments-and-phrase-fx">SID instruments and Phrase FX</a><a class="level-3" href="#portable-factory-collections-and-user-presets">Portable factory collections and USER presets</a><a class="level-3" href="#soundfont-collection-browsing">SoundFont collection browsing</a></details><details><summary><a href="#personal-build-additions">Personal build additions</a></summary><a class="level-3" href="#private-library-compatibility">Private library compatibility</a></details></nav><main id="top"><h1>ChooChooTracker User Manual</h1>
+</style></head><body><header><a href="#top">ChooChooTracker — User Manual</a><button class="menu-toggle" aria-controls="toc" aria-expanded="false">&#9776; Contents</button></header><div class="layout"><nav id="toc" aria-label="Chapters"><details><summary><a href="#undo-redo">Undo / redo</a></summary></details><details><summary><a href="#editing-modes">Editing modes</a></summary><a class="level-3" href="#simplified-on-the-fly-bar-editing">Simplified: on-the-fly bar editing</a><a class="level-3" href="#groovebox-prototype-not-available-in-the-main-build">Groovebox prototype (not available in the main build)</a></details><details><summary><a href="#1-installation-and-files">1. Installation and files</a></summary><a class="level-3" href="#sndstation-experimental">SNDStation (experimental)</a><a class="level-3" href="#arkos-portmaster">ArkOS / PortMaster</a><a class="level-3" href="#nextui-trimui-brick-smart-pro-and-anbernic-rg-xx">NextUI (TrimUI Brick / Smart Pro and Anbernic RG XX)</a><a class="level-3" href="#miyoo-mini-mini-plus-onion-os">Miyoo Mini / Mini Plus (Onion OS)</a><a class="level-3" href="#raspberry-pi-os-64-bit">Raspberry Pi OS 64-bit</a><a class="level-3" href="#windows">Windows</a><a class="level-3" href="#macos-experimental">macOS (experimental)</a><a class="level-3" href="#web">Web</a><a class="level-3" href="#directory-configuration">Directory configuration</a></details><details><summary><a href="#2-controls">2. Controls</a></summary><a class="level-3" href="#navigation">Navigation</a><a class="level-3" href="#selection-and-clipboard">Selection and clipboard</a><a class="level-3" href="#playback">Playback</a></details><details><summary><a href="#3-song-structure-and-screen-map">3. Song structure and screen map</a></summary><a class="level-3" href="#optional-16x24-fonts-and-nostromoamberda2">Optional 16x24 fonts and NostromoAmberDa2</a><a class="level-3" href="#project-page-spacing">Project page spacing</a><a class="level-3" href="#audio-display-telemetry">Audio display telemetry</a><a class="level-3" href="#persistent-waveform">Persistent waveform</a><a class="level-3" href="#playback-piano">Playback piano</a><a class="level-3" href="#mixer-meters">Mixer meters</a></details><details><summary><a href="#4-song-chain-and-phrase">4. Song, Chain and Phrase</a></summary><a class="level-3" href="#song">Song</a><a class="level-3" href="#chain">Chain</a><a class="level-3" href="#phrase">Phrase</a><a class="level-3" href="#controls">Controls</a><a class="level-3" href="#key-jazz-desktop-only">Key jazz (desktop only)</a></details><details><summary><a href="#5-instruments">5. Instruments</a></summary><a class="level-3" href="#controls">Controls</a><a class="level-3" href="#eq">EQ</a><a class="level-3" href="#ay-classic-ay-plus-and-ay-sample">AY Classic, AY Plus and AY Sample</a><a class="level-3" href="#braids">Braids</a><a class="level-3" href="#achchid">aChChid</a><a class="level-3" href="#bogie">Bogie</a><a class="level-3" href="#digisophie">DigiSophie</a><a class="level-3" href="#sintered">Sintered</a><a class="level-3" href="#monksynth">MonkSynth</a><a class="level-3" href="#mme">MME</a><a class="level-3" href="#audio-in">Audio in</a><a class="level-3" href="#layer">Layer</a><a class="level-3" href="#midi-out">MIDI Out</a><a class="level-3" href="#subtractive-engines">Subtractive engines</a></details><details><summary><a href="#6-modulation-and-motion-recording">6. Modulation and motion recording</a></summary><a class="level-3" href="#audio-envelope-follower">Audio envelope follower</a><a class="level-3" href="#track-audio-cross-modulation">Track audio cross-modulation</a><a class="level-3" href="#lfo-timing-and-shapes">LFO timing and shapes</a><a class="level-3" href="#motion-recording">Motion recording</a></details><details><summary><a href="#7-tables">7. Tables</a></summary><a class="level-3" href="#retrigger-mode">Retrigger mode</a><a class="level-3" href="#copy-fx-between-phrase-and-table">Copy FX between Phrase and Table</a><a class="level-3" href="#controls">Controls</a></details><details><summary><a href="#8-other-screens">8. Other screens</a></summary><a class="level-3" href="#instrument-pool">Instrument Pool</a><a class="level-3" href="#ay-wavetable">AY Wavetable</a></details><details><summary><a href="#9-tracker-fx">9. Tracker FX</a></summary><a class="level-3" href="#scale-automation">Scale automation</a><a class="level-3" href="#chords">Chords</a><a class="level-3" href="#sequencer-fx">Sequencer FX</a><a class="level-3" href="#parameter-transitions-beg-end">Parameter transitions: BEG / END</a><a class="level-3" href="#audio-fx-sends">Audio FX sends</a><a class="level-3" href="#adsr-trigger-fx">ADSR / Trigger FX</a><a class="level-3" href="#modulation-fx">Modulation FX</a><a class="level-3" href="#braids-fx">Braids FX</a><a class="level-3" href="#achchid-fx">aChChid FX</a><a class="level-3" href="#bogie-fx">Bogie FX</a><a class="level-3" href="#sintered-fx">Sintered FX</a><a class="level-3" href="#midi-out-fx">MIDI Out FX</a><a class="level-3" href="#plaits-fx">Plaits FX</a><a class="level-3" href="#sample-fx">Sample FX</a><a class="level-3" href="#ay-fx-shared-by-ay-instruments">AY FX shared by AY instruments</a><a class="level-3" href="#ay-classic-only-fx">AY Classic-only FX</a><a class="level-3" href="#ay-plus-fx">AY Plus FX</a><a class="level-3" href="#ay-sample-fx">AY Sample FX</a></details><details><summary><a href="#10-mixer-reverb-and-delay">10. Mixer, Reverb and Delay</a></summary><a class="level-3" href="#auto-mix">Auto Mix</a><a class="level-3" href="#clouds-reverb">Clouds Reverb</a><a class="level-3" href="#ping-pong-delay">Ping-pong Delay</a><a class="level-3" href="#diffusing-echoverb">Diffusing Echoverb</a></details><details><summary><a href="#11-project-screen">11. Project screen</a></summary><a class="level-3" href="#export-location">Export location</a><a class="level-3" href="#scale-quantize">Scale / Quantize</a><a class="level-3" href="#view-window">View window</a></details><details><summary><a href="#12-settings">12. Settings</a></summary></details><details><summary><a href="#13-performance-and-troubleshooting">13. Performance and troubleshooting</a></summary><a class="level-3" href="#cpu">CPU</a><a class="level-3" href="#no-sound">No sound</a><a class="level-3" href="#input-feels-wrong">Input feels wrong</a></details><details><summary><a href="#14-midi">14. MIDI</a></summary></details><details><summary><a href="#15-credits-and-licensing">15. Credits and licensing</a></summary></details><details><summary><a href="#track-insert-effects">Track insert effects</a></summary><a class="level-3" href="#make-a-kick-pump-the-mix-or-another-track">Make a kick pump the mix or another track</a><a class="level-3" href="#formant">FORMANT</a><a class="level-3" href="#native-opll-and-vrc7-instruments-development">Native OPLL and VRC7 instruments (development)</a><a class="level-3" href="#adlib-opl2-and-opl3-development">AdLib / OPL2 and OPL3 (development)</a><a class="level-3" href="#sega-psg-and-game-boy-native-instruments-development">Sega PSG and Game Boy native instruments (development)</a><a class="level-3" href="#dx7-fm-development">DX7 FM (development)</a><a class="level-3" href="#portable-factory-collections-and-user-presets">Portable factory collections and USER presets</a><a class="level-3" href="#native-chip-controls">Native chip controls</a><a class="level-3" href="#handheld-workload-guidance-for-native-chips">Handheld workload guidance for native chips</a><a class="level-3" href="#sid-instruments-and-phrase-fx">SID instruments and Phrase FX</a><a class="level-3" href="#portable-factory-collections-and-user-presets">Portable factory collections and USER presets</a><a class="level-3" href="#soundfont-collection-browsing">SoundFont collection browsing</a></details><details><summary><a href="#personal-build-additions">Personal build additions</a></summary><a class="level-3" href="#private-library-compatibility">Private library compatibility</a></details></nav><main id="top"><h1>ChooChooTracker User Manual</h1>
 <p>ChooChooTracker is an 8-track music tracker for handheld consoles.</p>
+<p>Release <strong>v1.0.26-alpha</strong> adds spatial insert effects with track sidechain
+ducking, browser WAV audition, support for multiple gamepads and an experimental
+SNDStation package. It also improves NextUI H700 support, USB audio capture,
+tap tempo and Simplified Song creation. Back up projects before upgrading:
+existing Bogie Clap presets load with the redesigned sound, and removed
+experimental engine-specific audio FM/PM modes are rejected explicitly.
+SNDStation remains experimental while rendering performance is investigated.
+See <a href="../CHANGELOG.md">the changelog</a> for release details.</p>
+<h2 id="undo-redo">Undo / redo</h2>
+<p>Phrase, Chain, Song and Table edits share a session-only undo/redo history.
+It includes recorded MIDI notes, cell/selection edits, fills, clipboard edits, clones, structural
+bar/length edits and Song highlights. Shared-bar isolation and end-of-gesture
+reference reconciliation are restored together; redo restores the recorded
+result, rather than rerunning a random fill. Held-button repeats form one
+action. Navigation, copying and unchanged edits do not discard redo.</p>
+<ul>
+<li>Desktop: <strong>Ctrl+Z</strong> and <strong>Ctrl+Shift+Z</strong>; macOS: <strong>Cmd+Z</strong> and
+  <strong>Cmd+Shift+Z</strong>. Shortcuts are unavailable inside text entry, mapping capture,
+  selection popups or active motion/MIDI REC.</li>
+<li>Controller/touch: <strong>Settings &gt; Edit history &gt; Undo / Redo</strong>.</li>
+<li><strong>Settings &gt; Controls &gt; Key mapping</strong> also provides optional <strong>Undo</strong> and
+  <strong>Redo</strong> actions, initially unmapped. Each has three physical input slots.</li>
+</ul>
+<p>Instrument engine/type changes are included, preserving the previous patch,
+envelopes, modulation and sample/wavetable data. Model changes are included for
+Braids, Plaits/Plaits-Alt, Bogie/DigiSophie, MME, Sintered and aChChid.
+Undoing an engine change briefly pauses audio and rebuilds the required engines;
+it does not restore running voices, playback position or an effect tail.</p>
+<p>The journal is limited to <strong>64 actions / 256 KiB</strong>, plus <strong>8 MiB</strong> of retained
+instrument resources. Oldest undo actions are dropped when space is needed.
+If an action itself cannot fit, it is explicitly refused and its captured
+changes are rolled back. Large sampler engine changes can therefore be refused.
+SoundFont history retains prepared data, not another synthesizer instance.
+History is not saved in project files.</p>
+<p>Loading/replacing projects, recorded motion/CC edits, sample/bank resource
+operations and instrument parameter/preset edits outside the scope above clear
+the history with a message. Other editors keep their existing local undo;
+using Groovebox's local Tools undo also clears this shared history. A new
+recorded edit after undo discards redo; clearing history never changes the music.</p>
+<h2 id="editing-modes">Editing modes</h2>
+<p>Project -&gt; Editing mode -&gt; Editing style -&gt; Mode switches between Classic and Simplified with
+EDIT + LEFT/RIGHT. There is one Simplified behaviour: bars isolate automatically
+when edited, directly in the canonical Song/Chains/Phrases arrangement.
+Changing editor does not convert the project.
+Default mode selects Classic or Simplified for new projects.</p>
+<h3 id="simplified-on-the-fly-bar-editing">Simplified: on-the-fly bar editing</h3>
+<p>Simplified reuses Reip's Phrase editor navigation and header, but each
+pattern is an existing chain and each bar is a chain row. The project remains
+Classic internally. Classic and Simplified switch directly without
+rewriting Song, changing phrase IDs, baking transposes, or allocating on browse.</p>
+<p>In both Classic and Simplified, a tap on an empty Song cell recalls the last
+used ID. Reusing an existing ID links the same content, so edits affect every
+occurrence. A double-tap on a filled Song cell selects the first available ID
+after its current value, without wrapping or preferring a track bank.
+If none remains, the cell is unchanged. Existing IDs and manual ID editing
+are unchanged. Other automatic allocations, including phrases and clones,
+retain their hexadecimal track banks.
+Historical Pattern-format projects are reconciled to chains once when loaded,
+using the existing importer. A failed import leaves the current project and
+source file unchanged. The combined writer still retains historical arrays/maps.</p>
+<ul>
+<li>Song SHIFT + RIGHT opens the pattern/Phrase editor directly, skipping Chain.
+  SHIFT + LEFT returns to Song; SHIFT + RIGHT opens Instrument/Table as usual.</li>
+<li>Note, Instrument, Volume, FX, selection and clipboard use Phrase controls.
+  B + UP/DOWN changes bars; B + LEFT/RIGHT changes tracks.</li>
+<li>SHIFT + UP focuses Length. LEFT/RIGHT cycles the single-row header:
+  Length, TR and Loop (pattern ID is labelled Pattern). The second header row stays empty; the bottom helper
+  remains available for editing guidance.
+  The navigation map is MSPIT, with no unused Chain position.
+  UP/DOWN returns to notes; a second SHIFT + UP opens Groove.</li>
+<li>Length: EDIT + LEFT/RIGHT removes/adds a bar, EDIT + UP/DOWN doubles/halves,
+  B + A resets the default. Limits are 1..16. Added bars reference independent
+  no-event phrases; no-event does not force silence. New empty patterns are
+  materialized at the configured default length as soon as they are created
+  in Song (tap, double-tap or typed hex), so the Length header shows the
+  default (e.g. <code>01</code>) immediately, not on the first edit.
+  Doubling copies bar references; each bar isolates automatically on editing.
+  Length edits affect every Song occurrence of the same pattern.</li>
+<li>Loop BAR uses the existing phrase loop; PAT uses the existing chain loop.
+  Song transport remains unchanged. Loop is not a new shared bar clock.</li>
+<li>TR edits the current chain row's signed pitch-table-step transpose directly;
+  notes and phrase references are unchanged.</li>
+<li>Song selection + B + UP merges selected patterns per track into a fresh chain,
+  keeping phrase IDs and transposes. Source chains and occurrences outside the
+  selection remain intact, including when the same chain is selected twice.
+  At least two populated occurrences per track are required. Every affected
+  track is checked before mutation; overlength, gaps with retained references,
+  or exhaustion refuse the operation. New chain IDs may affect conditional FX.</li>
+<li>Opening a bar changes nothing. Editing a shared phrase copies only that bar,
+  without a popup or a whole-pattern copy. A pattern <code>A A A A</code> becomes <code>A A B A</code>;
+  other patterns using A stay unchanged. Song occurrences of the same pattern
+  remain linked. Classic still allows deliberate shared-phrase editing.</li>
+<li>At the end of an editing gesture, the edited bar can reuse an existing
+  referenced phrase with exactly identical stored content. Its transpose stays
+  unchanged. Only a known editor-created copy is cleared, and only if no retained
+  reference needs it; other unreferenced authored data is left intact.
+  Phrase identity can affect MOD visit counters. No note transposition is baked.</li>
+<li>To make a whole Song occurrence independent, the existing manual deep clone
+  remains available: in Song selection, hold SHIFT and press EDIT twice.</li>
+</ul>
+<p>Length stops at the first absent phrase, matching Classic playback. References
+after that gap remain stored; extending across the gap is refused.
+Resource exhaustion does not partially apply the shared structural operations.
+Simplified is an editor choice, not another arrangement or file mode;
+saved projects retain Classic backing and the combined prototype's writer.</p>
+<p>The header remains Pattern / Length / TR / Loop, without a permanent
+copy/status control. Slot exhaustion cancels the edit with an error message.</p>
+<h3 id="groovebox-prototype-not-available-in-the-main-build">Groovebox prototype (not available in the main build)</h3>
+<p>In the experimental Groovebox editor, <strong>SCENES</strong> replaces Song in the navigation, using the same
+canonical arrangement and all its selection, copy/paste, clone and row-editing
+functions. There is no separate scene overview inside the step editor.
+SHIFT + LEFT/RIGHT follows the usual screen navigation:
+Mixer &lt;-&gt; SCENES &lt;-&gt; Groovebox step editor &lt;-&gt; Instrument. The editor supports
+all eight track positions and sixteen
+bars, with differing track lengths and existing transpose values preserved:</p>
+<ul>
+<li>The text screen is split into the upper grid and the lower step editor,
+  adapted from <code>study/groovebox</code>. Focus stays in the lower editor.
+  Text uses the active app theme: titles, field labels, named and numeric
+  values, empty cells, focused fields, cursor and playback markers keep their
+  usual roles. Sharing warnings use the theme warning colour; helpers use
+  the information colour. Steps 0, 4, 8 and C use the title colour as beat
+  accents. The right-hand track numbers, mute/solo, waveforms and sounding notes
+  align with their grid rows. Bar counts on the left are hexadecimal (10 = 16).
+  The lower panel shows source bar, effective instrument and playback
+  position instead of permanent shortcut explanations. Free-slot counters and
+  phrase IDs are not shown in the Groovebox editor.
+  No fixed Groovebox-only palette is imposed.
+  The editor title is PATTERN; internal chain IDs are hidden. Each track's
+  visible playhead uses the playback colour, including on repeated bars.
+  The step header highlights all currently visible track playhead positions.</li>
+<li>Arrows: move spatially between Note/Instrument/Volume on the left and the
+  three FX command/value pairs on the right. Transpose is below Volume.</li>
+<li>B (OPT) + arrows: move the selected step/track in the upper grid without
+  changing the lower field. LEFT/RIGHT past the grid edge moves to the previous/
+  next bar; passing the first/last scene bar wraps. The longest active track
+  defines the viewed range, even when the selected track is short or empty.
+  Shorter tracks show their cyclically repeated source bars in the empty
+  colour. These are read-only previews: return to the source bar to edit them,
+  or explicitly extend the track using Length/Tools. Browsing adds no bars.
+  Repetition is structural; HOP, grooves and differing speeds do not become
+  a shared playback clock.</li>
+<li>SHIFT + UP: focus the Length header, as in Simplified; SHIFT + DOWN returns
+  to step editing. A second SHIFT + UP opens Groove.</li>
+<li>In the Length header, EDIT + LEFT/RIGHT removes/adds one bar on the selected
+  track; EDIT + UP/DOWN doubles/halves its length. EDIT + OPT resets to the
+  default length. Limits are 1..16 bars; halving needs an even length.
+  Doubling makes independent copies, which can change ID-dependent FX.
+  The other tracks retain their individual lengths. LEFT selects the Bar
+  header; EDIT + arrows chooses the viewed bar using the same scene-wide range
+  and wrapping. RIGHT returns to Length.
+  RIGHT from Length selects TOOLS; EDIT opens its action menu.</li>
+<li>Select scene rows in SCENES. Transpose uses the project's
+  pitch-table steps, not necessarily semitones.</li>
+<li>EDIT / EDIT + arrows: edit the selected field; EDIT + OPT clears it.
+  On Note, clear also resets Instrument/Volume; clearing an empty note inserts
+  OFF. FX are retained. For FX commands, EDIT + UP/DOWN opens the existing
+  picker; release all held buttons to confirm. EDIT + LEFT/RIGHT steps commands.
+  EDIT on an empty FX also opens the picker when no previous FX is remembered,
+  instead of silently inserting nothing.
+  FX values use the existing instrument-aware editor and need a command first.
+  Instrument double EDIT selects a free instrument, as in Phrase; small changes
+  use steps of 1, large changes steps of 16. Volume uses the same steps, capped
+  at 127; clearing restores inherited volume. Note edits use the pitch table's
+  octave size. Handled note/instrument/volume/FX edits use the standard row
+  pre-listen without interrupting running song playback.
+  Note Lock follows Phrase, including per-track gating and exemptions for
+  sliced samples and non-12-TET pitch tables.</li>
+<li>SHIFT + LEFT opens SCENES; UP/DOWN selects a scene and LEFT/RIGHT a track.
+  All 256 historical Song positions remain accessible with standard scrolling;
+  the approximate 32-scene liveset target is not a destructive import limit.</li>
+<li>SHIFT + EDIT: paste the existing Phrase clipboard at the selected step/field,
+  like Phrase. Tools is accessible in the header, not on this paste shortcut.
+  Each Tools action explains its effect before selection.
+  Partial field/FX copies obey the same column compatibility rules as Phrase;
+  an incompatible or empty clipboard reports an error without allocating data.</li>
+<li>SHIFT + LEFT: return to SCENES; another SHIFT + LEFT opens Mixer.</li>
+<li>SHIFT + RIGHT: open the effective instrument, as in the study. Returning
+  LEFT from Instrument returns to the step editor; RIGHT from Mixer returns
+  to SCENES. These screen changes do not change the selected view mode.</li>
+<li>Tools -&gt; View settings / change mode: deliberately select Classic or
+  Simplified. SHIFT + arrows never change the active editor mode.</li>
+<li>START (PLAY): the existing app transport, press to start, press again to
+  stop, in SCENES, the step editor and Mixer. Double START does
+  not launch another scene. SHIFT + PLAY retains the existing app behaviour.
+  EDIT + PLAY explicitly queues the selected track at its chain end;
+  double EDIT + PLAY requests its next phrase end.
+  In SCENES, EDIT + PLAY queues the complete selected scene at each track's
+  chain end; double EDIT + PLAY requests each track's next phrase end.
+  Double OPT in SCENES toggles SCENES LIVE, using Song's existing live mode:
+  PLAY queues the selected track(s), double PLAY requests an urgent launch.
+  Double OPT again restores normal start/stop transport. Triple OPT retains
+  Song's cell highlighting rather than toggling live mode.
+  Tools -&gt; Queue scene at chain/phrase end provides an explicit all-track
+  launch without overloading START.</li>
+<li>OPT + SHIFT: toggle selected-track mute. OPT + PLAY: toggle solo.</li>
+</ul>
+<p>The text grid distinguishes a note (<code>o</code>), OFF (<code>-</code>), other event data such as
+FX or instrument/volume (<code>+</code>), no events in a referenced bar (<code>.</code>), and no
+active pattern (blank). Short tracks show repeated bars in the empty colour.
+Track labels show their individual structural bar count in hexadecimal.
+The detail panel preserves full notes, instruments, volume and all three FX.
+Lengths are not inferred durations: HOP, grooves and signed SPD still use
+the original engine. Scene launch boundaries are <strong>per track</strong>, not a new
+shared bar clock: unequal lengths/speeds can cause tracks to change scene at
+different times. SCENES retains Song's active and queued row markers.
+Empty destination cells stop their track.</p>
+<p>Tools offer:</p>
+<ul>
+<li>Make track independent: explicitly copies the selected Song occurrence's
+  chain and every referenced bar, including material after gaps. Each bar
+  becomes independently editable; other occurrences remain unchanged.</li>
+<li>Append a no-event bar, or append an OFF bar. No-event is not guaranteed
+  silence: sustained notes may continue. OFF releases notes but retains
+  effect tails. HOP is preserved as an ordinary FX, not a special duration.</li>
+<li>Append an independent copy of the selected bar, or double the track's
+  length with independent copies, up to sixteen bars.</li>
+<li>Remove the last active bar. This changes playback length; the phrase
+  content remains stored. References after gaps are never silently replaced.</li>
+<li>Copy/paste a scene as <strong>linked references</strong>, only into an empty destination.
+  This consumes no new chain/phrase slots and retains tracker sharing.</li>
+<li>Undo the last editing/structure action. This is one bounded, editor-local
+  undo, including allocated slots, references and scene highlights; it is
+  cleared on leaving Groovebox, not a new global undo system.</li>
+<li>Open the existing instrument or mixer editor.</li>
+<li>Open View settings to explicitly change editor mode.</li>
+<li>Queue the scene at individual chain/phrase boundaries.</li>
+<li>Copy the selected step, including all FX, to the existing Phrase clipboard,
+  or paste that clipboard at the selected step. Paste supports editor undo.</li>
+</ul>
+<p>Independence and bar copies introduce new phrase IDs; conditions that depend
+on IDs may therefore sound different. These are deliberate editing operations,
+not a claim of sound-equivalent conversion. Their tools explain the change;
+undo restores the original IDs and references.</p>
+<p>Tracks marked <code>*</code> have shared data or are unavailable. Shared chains, phrases
+and phrases retained in Reip's pattern pool are read-only here: explicitly
+make the occurrence independent in Tools, or use Classic at the corresponding
+position. Attempting an edit opens an explicit Make track independent / Cancel
+choice after buttons are released. Confirmation copies the track; repeat the
+edit afterward. Cancelling preserves all references. Copies require free
+chain/phrase slots and can affect ID-dependent FX. A dim cell is not muted.
+Browsing existing material allocates nothing.
+Opening an entirely new SCENES row for editing automatically prepares all active
+tracks with independent chains and no-event bars at the configured default
+length. Exclusive, still-empty chains created in SCENES are reused. A shared
+empty chain or any existing bar is not automatically expanded. Preparation
+reserves all slots before mutation and can be undone as one Tools action.
+No-event bars do not force silence: held notes and effect tails may continue.
+Editing a missing bar may
+append only the next bar; gaps and more complex extensions must be handled
+in Classic. Song cells in this mode use Classic's chain editing semantics:
+tapping an empty cell inserts the last used chain value, and double-tapping
+selects the first available chain after the current value. Chains created
+this way that are still empty and unreferenced are materialized at the configured default length
+immediately, so the Phrase editor's Length header shows the default
+(e.g. <code>01</code>) rather than <code>00</code>.
+Phrases use 16-slot banks: track 1 <code>010-01F</code>, track 2 <code>020-02F</code>,
+... track 8 <code>080-08F</code>, with free-slot fallback. These are independent ID
+pools, not a decimal numbering scheme. Existing IDs are never renumbered.
+The free chain/phrase meters exclude referenced empty bars and retained
+material. Multi-slot actions reserve everything before committing; pool
+exhaustion changes nothing. No automatic deduplication or clone-on-browse.</p>
+<p>This prototype adds no Groovebox section to the file format. The combined
+build nevertheless retains Reip's extended CCT writer and its conversion
+limitations: files saved here are not guaranteed to load in standard CCT.
+Work on project copies. A universally compatible save/import implementation
+is not part of this prototype.</p>
 <p>It follows the classic LSDj workflow and navigation system, with several sound design options:</p>
 <ul>
 <li>AY chip emulation</li>
@@ -15,9 +282,44 @@
 <li>Sintered, a native six-model experimental digital drum synthesiser</li>
 </ul>
 <h2 id="1-installation-and-files">1. Installation and files</h2>
+<h3 id="sndstation-experimental">SNDStation (experimental)</h3>
+<p>The SNDStation build presents portrait-oriented displays in landscape.
+It uses the existing per-user ChooChooTracker workspace for projects and
+settings. On the TrimUI Smart Pro's built-in audio, the hardware volume buttons
+adjust the DAC up to its level at launch (never above 0 dB). The previous
+level is restored on normal exit; this local control does not change
+SNDStation's shared software volume. A forced termination or power loss can
+prevent restoration. If a change in the codec's output route is detected,
+restoration is refused rather than altering a different application's audio.
+The package also provides <strong>ChooChooTracker (software test)</strong> in the launcher.
+It selects the experimental software renderer; the normal entry keeps the
+default renderer selection.</p>
 <h3 id="arkos-portmaster">ArkOS / PortMaster</h3>
 <p>Install <code>choochootracker.zip</code> through PortMaster, or copy the extracted package to the console's <code>ports</code> directory. Start <strong>ChooChooTracker</strong> from the Ports menu.
 On the RG353V with ArkOS, use the console's <strong>+ / -</strong> buttons to adjust output volume during playback.</p>
+<p>On ROCKNIX, install PortMaster completely on the active ROMs card, including
+when the tracker is on a second SD card. The launcher uses PortMaster's
+<code>gptokeyb2</code> to prevent Select/Shift from sticking, without changing the
+configured hotkey. Both panfrost and libmali were functionally validated on
+the RG353V with ROCKNIX 20261101.</p>
+<p>Keep the complete package when installing or updating: the executable needs
+its bundled presets, samples, fonts and other assets. Back up your projects
+before replacing an existing installation. The PortMaster Library submission
+and its review are separate from the downloadable GitHub release.</p>
+<h3 id="nextui-trimui-brick-smart-pro-and-anbernic-rg-xx">NextUI (TrimUI Brick / Smart Pro and Anbernic RG XX)</h3>
+<p>Install <strong>ChooChooTracker</strong> from Pak Store's <strong>Media</strong> category, then start it
+from NextUI's Tools menu. For a manual installation, extract
+<code>ChooChooTracker.pak.zip</code> into the matching platform folder on the SD card:
+<code>Tools/tg5040/ChooChooTracker.pak</code> for TrimUI Brick / Smart Pro, or
+<code>Tools/h700/ChooChooTracker.pak</code> for Anbernic RG XX devices such as the RG34XX.
+Back up the Pak's <code>projects</code> folder before uninstalling it.</p>
+<p>Use the console's D-pad to navigate, <strong>A</strong> to edit or confirm, <strong>B</strong> for
+options or back, <strong>START</strong> to play, and <strong>SELECT</strong> for selection. Controls
+can be reassigned in <strong>Settings &gt; Controls &gt; Key mapping</strong>; a USB keyboard
+also works.</p>
+<p>Tap <strong>POWER</strong> to save the current project and enter sleep. Press <strong>POWER</strong>
+again to wake the console; playback stays stopped until you press <strong>START</strong>.
+An active recording is finished before sleep.</p>
 <h3 id="miyoo-mini-mini-plus-onion-os">Miyoo Mini / Mini Plus (Onion OS)</h3>
 <p>Extract the MiyooPorts archive at the root of the SD card so that its <code>Roms/PORTS/</code> folders merge with Onion's existing folders. Start <strong>ChooChooTracker</strong> from the Ports menu after refreshing the collection. Back up the app's <code>projects/</code> folder before replacing an existing installation.</p>
 <p>The same MiyooPorts build scales the tracker interface to the detected screen size on the original Mini, Mini Plus, Mini V4 and Mini Flip. The screen size is detected at each launch, including after moving an SD card between models. If a Mini V4 still shows wide borders, update Onion OS so it can switch the display to its higher resolution when launching the port.</p>
@@ -28,11 +330,38 @@ On the RG353V with ArkOS, use the console's <strong>+ / -</strong> buttons to ad
 <p>Run <code>choochootracker.exe</code> with <code>SDL2.dll</code> and <code>libwinpthread-1.dll</code> in the same directory.
 Press <strong>ALT + ENTER</strong> to toggle fullscreen. The window is resizable; the image
 scales while keeping its original aspect ratio.</p>
+<h3 id="macos-experimental">macOS (experimental)</h3>
+<p>Download the universal macOS ZIP for Apple Silicon and Intel from GitHub
+Releases. Extract it and move <strong>ChooChooTracker.app</strong> to Applications. SDL2 and
+all runtime assets are included; Homebrew is not required. The build targets
+macOS 11 or later, but automated checks run on newer macOS only.</p>
+<p>The application is ad-hoc signed, <strong>not Apple Developer signed or notarized</strong>.
+If macOS blocks a trusted release package, try opening it, then use
+<strong>System Settings &gt; Privacy &amp; Security &gt; Open Anyway</strong> and confirm. Do not
+disable Gatekeeper globally.</p>
+<p>Settings, autosave, projects and bundled resources are stored in
+<code>~/Library/Application Support/ChooChooTracker</code>. Missing resources are copied
+there at launch without replacing existing files. Back up this directory;
+replacing the application does not delete it. Open <code>.cct</code> files from the app's
+Load browser, not by double-clicking them in Finder.</p>
+<p>Allow microphone access when using sampler audio recording. This platform
+remains experimental pending community testing of Finder, Retina, real audio
+and recording, MIDI on both Mac architectures.</p>
 <h3 id="web">Web</h3>
 <p>The browser version refreshes its display at about 30 FPS and uses a fixed
 1024-frame audio buffer to give audio more time between callbacks. Older saved
 buffer settings are adjusted automatically; projects and other settings are
 preserved. Input polling and app timers keep their usual cadence.</p>
+<p>The in-app <strong>Project &gt; Export</strong> menu offers WAV/stems, MIDI, M8S, LSDj and
+Furnace, just like Windows and macOS. Completed exports download automatically
+and remain in browser storage. Before exporting M8S or LSDj, use <strong>Import export
+templates</strong> above the tracker to add <code>.m8s</code> or <code>.lsdsng</code> files to
+<code>/user/projects</code> without loading them or replacing your current project, then
+choose the template from the corresponding export row. Templates are remembered
+until you quit; <strong>EDIT + OPT</strong> clears the selected template.</p>
+<p>Web controls follow the active theme, including the A/B touch buttons. Labels
+use a contrasting theme color (at least 4.5:1); black or white is used only when
+the palette has no accessible pairing.</p>
 <h3 id="directory-configuration">Directory configuration</h3>
 <table>
 <thead>
@@ -148,9 +477,53 @@ preserved. Input polling and app timers keep their usual cadence.</p>
 </table>
 <p>Mappings can be changed in <strong>Settings &gt; Controls &gt; Key mapping</strong>, including on Android with an external gamepad. On PortMaster, save a
 remap with <strong>Done</strong>, then release the button before continuing in Settings.
-Desktop layout defaults use QWERTZ only for QWERTZ regions; Polish keyboards
+The calibration and tested-remapping workflow below is exclusive to
+<strong>PortMaster and NextUI Pak</strong> builds. Other builds keep the direct mapping
+editor without calibration, timed tests or startup recovery.</p>
+<p>On PortMaster and NextUI, release all buttons before capturing a replacement.
+Make as many changes as needed; the previous mapping remains active for
+navigation while you edit. <strong>Done</strong> tests the eight core controls once, plus
+any newly assigned inputs, then saves the result. Clearing a binding and
+resetting defaults are included in this final test. You have 15 seconds per
+step; if a capture or test times out, the previous mapping stays active and
+the other staged changes remain available to edit or retry. Leaving the
+editor, sleep or exit discards staged changes.</p>
+<p>On these two builds, known keyboard-bridge and SDL controller inputs share
+one console-button name and binding (<code>A</code>, <code>B</code>, <code>L2</code>, etc.). Either input path
+works, including while remapping. Overlapping reports of the same button
+produce one press; it stays held until both sources release it. There is no
+timed debounce, so rapid separate taps are preserved. Fully separate duplicate
+press/release pairs cannot be distinguished from real taps. Matching keys on a
+USB keyboard share these bindings too; other keys remain independent.
+Reassigning an occupied binding swaps it with the edited slot; the final
+test checks the result.</p>
+<p>Existing mappings are converted automatically, keeping custom inputs and
+intentionally empty slots. Redundant aliases within one action are removed.
+If aliases now assign the same console button to different actions, startup
+requires explicit calibration instead of guessing. The saved mapping is not
+replaced until calibration and verification succeed.</p>
+<p><strong>Calibrate controls</strong>, immediately above <strong>Done</strong> on the Key mapping screen, rebuilds the eight core
+controls from physical button presses, then tests them. Existing motion
+bindings are kept unless they conflict with the new controls.
+Conflicting aliases shared by different optional Motion/Undo/Redo actions are
+also left unassigned, with a warning; reassign them afterwards if needed.
+If you make a mistake during calibration or its test, hold any button for
+one second to restart from <strong>Up</strong>, then release all buttons before continuing.
+Repeating an incorrect assignment during the test cannot reveal that physical
+button-label mistake; use the restart gesture to correct it.</p>
+<p>If broken controls prevent reaching Settings, quit the app and create an
+empty file named <code>configure-controls</code> (no extension) next to <code>settings.txt</code>.
+On NextUI this is inside <code>Tools/tg5040/ChooChooTracker.pak</code>. Relaunch to enter
+calibration directly, without using the saved mapping. After all eight
+controls pass the test, the mapping is saved and the file is removed.
+On timeout, the old settings and the recovery file are kept so you can retry
+on the next launch. Sleep or exit also discards an unfinished test.</p>
+<p>Desktop layout defaults use QWERTZ only for QWERTZ regions; Polish keyboards
 keep the standard QWERTY defaults.</p>
-<p>Windows, web, and Android users can also use a game controller. On Android,
+<p>Windows, web, and Android users can also use a game controller. On Windows,
+Linux, macOS and Android, up to four controllers can be used at the same time
+with the same key mapping, for example an Android handheld's built-in controls
+and a docked controller. PortMaster and Miyoo builds use one controller. On Android,
 touch controls appear automatically when no gamepad is connected: in portrait
 they sit below the tracker, with a square D-pad, A/EDIT, B/OPT, START/PLAY and
 SELECT/SHIFT controls, then a separate Live/Motion section with two modulation
@@ -164,7 +537,7 @@ and <code>.wav</code> samples, and to choose where WAV exports are saved.
 If an Android import or export fails, a message appears with the storage checks to try.</p>
 <h3 id="navigation">Navigation</h3>
 <ul>
-<li>Use <strong>[UP/DOWN/LEFT/RIGHT]</strong> to move the cursor. It underlines the current field; with <strong>Settings → Graphics → Cursor</strong> set to <strong>Brackets</strong> it frames the field with four corner brackets instead, which briefly dim when the cursor lands somewhere new so it is easy to find after moving or switching screens.</li>
+<li>Use <strong>[UP/DOWN/LEFT/RIGHT]</strong> to move the cursor. It uses the theme's cursor colour on the current field text and underlines it; with <strong>Settings → Graphics → Cursor</strong> set to <strong>Brackets</strong> it frames the field with four corner brackets instead, which briefly dim when the cursor lands somewhere new so it is easy to find after moving or switching screens.</li>
 <li>Hold <strong>SELECT + [DIRECTION]</strong> to move between screens.</li>
 <li>SELECT + [LEFT/RIGHT] also exits branch pages to the neighbouring MSCPIT
   screen, like Instrument Pool: Project/Settings (including Settings submenus)
@@ -257,7 +630,9 @@ with rhythm patterns:</p>
 <li><strong>EDIT + PLAY</strong> previews an instrument from the Instrument Pool.</li>
 </ul>
 <h2 id="3-song-structure-and-screen-map">3. Song structure and screen map</h2>
-<p>Hold <strong>SELECT + [DIRECTION]</strong> to move between screens.</p>
+<p>Hold <strong>SELECT + [DIRECTION]</strong> to move between screens.
+To return to Song, use <strong>SELECT + DOWN</strong> from Project or <strong>SELECT + UP</strong>
+from Settings. <strong>OPT</strong> (<strong>B</strong> on PortMaster) alone does not leave either screen.</p>
 <p>The main navigation row is:</p>
 <pre>
 R P   G M
@@ -294,7 +669,20 @@ D S     P W
 <p>A song has 8 tracks. Each track contains a sequence of chains, and each chain contains a sequence of phrases. Phrases are 16-step sequences of notes. A note contains a pitch, an instrument, a velocity and up to 3 track FX. An instrument is the thing that makes the sound.</p>
 <h3 id="optional-16x24-fonts-and-nostromoamberda2">Optional 16x24 fonts and NostromoAmberDa2</h3>
 <p>Settings → Load font → fonts/Pixel16x24 contains TechMonoAudit (converted from Share Tech Mono), Departure Mono, Spleen and Cozette. Each supplies the complete printable ASCII set in 16×24 cells for a 640×480 display. Pixel-built fonts keep their native pixels or integer scaling with padding; Cozette remains smaller because doubling its 13-pixel ink height would exceed the cell. The NostromoAmberDa2 theme is available through Settings → Edit color theme → Load. It retains the Nostromo amber background and informational text, with red primary text, darker orange values and a teal cursor. Loading the assets does not change your selected font or theme. See the accompanying README.txt for attribution and licenses.</p>
-<p>The themes folder also includes Bb22200, Eclair, Greydark and Reddeep. NostromoAmberDa2 is in the IDEColorThemes subfolder.</p>
+<p>The themes folder also includes Bb22200, Bliss, Eclair, Greydark and Reddeep. Bliss uses a classic blue installer palette with cyan and yellow accents. NostromoAmberDa2 is in the IDEColorThemes subfolder.</p>
+<p>The fonts folder also includes Minitel, a five-size pixel font based on the
+Minitel-Canvas font. It is optional and does not change the default font;
+see Minitel-README.txt for its source, license and character adaptation.
+RetroC64 and RetroWorkbench offer additional optional five-size retro styles.
+See Retro-README.txt for sources, licenses and conversion details.
+Segment14 is a 14-segment display font; lowercase letters look like capitals,
+and several punctuation glyphs are supplied by IBM Plex Mono.
+Elektron is an unofficial fan recreation of an instrument-display font; most
+lowercase letters look like capitals.
+OldCamcorder offers an OSD-inspired pixel font; PixelOperator provides a
+monospace pixel font. Both include five sizes.
+CodeMono and MachineMono are five-size conversions of mononoki and IBM Plex
+Mono, respectively; their names differ from the upstream Reserved Font Names.</p>
 <h3 id="project-page-spacing">Project page spacing</h3>
 <p>The Project page puts the application version on its own line and separates Load, Save, New, Export and Manage from the project metadata with blank rows. Cursor positions and touch targets follow the displayed fields; project settings and file operations are unchanged.</p>
 <h3 id="audio-display-telemetry">Audio display telemetry</h3>
@@ -311,9 +699,11 @@ D S     P W
 <p>Tracks run from left to right, while their chains run vertically. Each track is independent, and chains can contain from 1 to 16 phrases, so tracks can drift out of sync. Design your chains to stay together, or let them wander if that is what the track needs.</p>
 <p>It is common to reserve 1 chain for empty phrases, usually <code>00</code> or <code>FE</code>.</p>
 <p>You can keep multiple sub-songs in a project by creating "islands": sections separated by empty rows.</p>
+<p><strong>OPT + EDIT</strong> on a selected rectangle cuts its chain references, leaving empty cells. Select the same empty rectangle and press <strong>OPT + EDIT</strong> again to remove the gap: everything below moves up by the selection's height, only in the selected columns, and the bottom cells become empty. The whole selection must be empty; a mixed selection is cut without shifting. Removing an empty selection preserves the previous clipboard, so the chains you cut can still be pasted. Song's <strong>Ctrl+X</strong> in Key Jazz mode follows the same rule. Select all tracks to keep their arrangement aligned; selecting only some columns shifts only those tracks.</p>
 <h4 id="live-mode">Live Mode</h4>
-<p>Double-tap <strong>OPT</strong> to enter or leave Live Mode; <code>LIVE</code> replaces the Song title. The switch happens a moment after the second tap, so tapping <strong>OPT</strong> 3 times adds a highlight without entering or leaving Live Mode. In Live Mode, <strong>PLAY</strong> starts the selected chain on its own track when that track is stopped. On a playing track, it queues the selected chain for the next chain boundary; press <strong>PLAY</strong> twice for an urgent change at the next phrase boundary. A selected empty Song cell queues a quantised stop instead. <code>+</code> marks a queued chain, <code>!</code> an urgent chain and <code>-</code> a queued stop.</p>
+<p>Double-tap <strong>OPT</strong> to enter or leave Live Mode; <code>LIVE</code> replaces the Song title. The switch happens a moment after the second tap, so tapping <strong>OPT</strong> 3 times adds a highlight without entering or leaving Live Mode. In Live Mode, <strong>PLAY</strong> queues the selected chain for the next chain boundary. A playing track finishes its own chain; a stopped track waits for the first active track (lowest track number) to finish its chain. When no track is playing, playback starts immediately. Selected stopped tracks launch together on their reference boundary. Press <strong>PLAY</strong> twice for an urgent change at the next phrase boundary instead. A selected empty Song cell queues a quantised stop on a playing track, or cancels a stopped track's pending launch. <code>+</code> marks a queued chain, <code>!</code> an urgent chain and <code>-</code> a queued stop.</p>
 <p>Select one Song row across several columns to queue or stop those tracks together. Multi-row selections are deliberately rejected. Live queues are cleared while a Song range loop is active. Live is a performance mode and is not saved in the project.</p>
+<p>In Simplified view, chain boundaries follow the playing pattern's length and bars. If playback is looping a single phrase or an active bar, that phrase or bar's end is the boundary for a normal Live change and for stopped tracks waiting on it.</p>
 <h4 id="controls">Controls</h4>
 <ul>
 <li><strong>OPT + [UP/DOWN]</strong>: jump 16 positions up or down</li>
@@ -353,6 +743,7 @@ Shift+arrows selection, Delete/Backspace/Insert and Ctrl+C/X/V here — see
 <ul>
 <li><strong>OPT + [LEFT/RIGHT]</strong>: move between tracks</li>
 <li><strong>OPT + [UP/DOWN]</strong>: move between chains in the current track</li>
+<li><strong>Double-tap OPT</strong>: show or hide the Song minimap on the right. It shows eight nearby Song rows across all tracks, highlights uses of the edited chain, and distinguishes the current Song cell. The minimap is display-only and hidden by default. Its state is saved with the other settings on normal exit; there is no menu setting.</li>
 <li>Select a range, then use <strong>SHIFT + EDIT</strong>: clone phrases</li>
 <li>Select a range, then double-tap <strong>EDIT</strong>: open the BOUNCE TO SAMPLE screen for the selected chain rows of the current track (see Bounce under Song)</li>
 </ul>
@@ -443,11 +834,20 @@ off with Esc to use them again.</p>
 <h3 id="eq">EQ</h3>
 <p>A project has 128 three-band EQs, numbered <code>00-7F</code>, and every instrument except MIDI Out can use one of them. The <strong>EQ</strong> value under <strong>PAN</strong> and <strong>VOL</strong> at the top of the Instrument screen is the instrument's EQ number, or <code>--</code> for none:</p>
 <ul>
-<li><strong>EDIT</strong> or <strong>EDIT + d-pad</strong> on <code>--</code> picks the first EQ that no instrument uses yet. The instrument uses it straight away; every EQ starts flat.</li>
+<li><strong>EDIT</strong> or <strong>EDIT + d-pad</strong> on <code>--</code> picks an EQ that no instrument uses yet, preferring flat banks over changed banks and presets. The instrument uses it straight away.</li>
 <li><strong>EDIT + [LEFT/RIGHT]</strong> changes the number by 1, <strong>EDIT + [UP/DOWN]</strong> by 16, and <strong>EDIT + OPT</strong> sets it back to <code>--</code>, so the instrument has no EQ.</li>
 <li>A short press of <strong>EDIT</strong> on a number opens that EQ. <strong>OPT</strong> or <strong>SHIFT + LEFT</strong> returns to the instrument.</li>
 </ul>
 <p>Several instruments can share an EQ: changing it changes all of them. The top of the EQ screen shows which instruments use it.</p>
+<p>From the EQ screen, move the cursor <strong>UP</strong> from <strong>Band</strong> to the EQ number
+on the first line. <strong>EDIT + LEFT/RIGHT</strong> on that number changes the bank
+and assigns it to the current instrument immediately, including
+during playback. This browses all banks <code>00-7F</code>, stopping at either end.
+<strong>LEFT/RIGHT</strong> steps by one; <strong>UP/DOWN</strong> steps by sixteen while holding <strong>EDIT</strong>.
+It does not copy or change their settings, or reassign other instruments
+sharing the previous bank.
+<strong>OPT</strong> immediately returns to the instrument. The master EQ <code>FE</code> cannot
+browse instrument banks.</p>
 <p>The EQ screen draws the combined frequency response from 20 Hz to 20 kHz, with grid lines every 6 dB. Each band has a coloured dot, and the selected band's own shape is shaded. Below the graph are the settings of the three bands:</p>
 <ul>
 <li><strong>Band</strong>: hold <strong>EDIT</strong> and use the d-pad to move the band's dot. <strong>LEFT/RIGHT</strong> changes the frequency; <strong>UP/DOWN</strong> changes the gain, or the resonance of a cut.</li>
@@ -458,6 +858,192 @@ off with Esc to use them again.</p>
 </ul>
 <p><strong>EDIT + OPT</strong> returns a setting to its default; on <strong>Band</strong> it resets the whole band. <strong>EDIT + PLAY</strong> previews the instrument and <strong>PLAY</strong> plays the phrase, so you can adjust the EQ while listening.</p>
 <p>The EQ works on the track the instrument plays on, before the track's insert effects and sends. If a track changes to another instrument, that instrument's EQ takes over. An instrument keeps its EQ number when you change its type. Saving an instrument as a <code>.cni</code> file includes its EQ settings; loading it puts them in an unused EQ of the project, or in an EQ that already has the same settings.</p>
+<h4 id="new-project-eq-starting-points">NEW project EQ starting points</h4>
+<p><strong>NEW</strong> seeds banks <code>01-14</code> (hexadecimal) with twenty editable starting points.
+Other banks and the master EQ stay flat; no instrument is assigned an EQ
+automatically. Loading an existing project does not add or replace presets.
+The banks are saved as ordinary project EQ settings, so edits and shared-bank
+behaviour work as usual. <strong>EDIT + OPT</strong> on <strong>Band</strong> still resets it to its flat default,
+not to its factory preset. The names below are a reference, not saved bank names.</p>
+<p><code>LC</code> / <code>HC</code> = low / high cut (12 dB/octave); <code>LS</code> / <code>HS</code> = low / high shelf.
+Cuts and shelves use Q 0.71. Bell Q values are shown; unused bands are Off.</p>
+<table>
+<thead>
+<tr>
+<th>Bank</th>
+<th>Name</th>
+<th>Band 1</th>
+<th>Band 2</th>
+<th>Band 3</th>
+<th>Starting use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>01</code></td>
+<td>Sub Clean</td>
+<td>LC 25 Hz</td>
+<td>Off</td>
+<td>Off</td>
+<td>Remove infrasonic rumble from bass or kick.</td>
+</tr>
+<tr>
+<td><code>02</code></td>
+<td>Low Cut</td>
+<td>LC 80 Hz</td>
+<td>Off</td>
+<td>Off</td>
+<td>Clear low end from voices, leads or melodic samples.</td>
+</tr>
+<tr>
+<td><code>03</code></td>
+<td>Thin Out</td>
+<td>LC 180 Hz</td>
+<td>Off</td>
+<td>Off</td>
+<td>Make room below pads and textures.</td>
+</tr>
+<tr>
+<td><code>04</code></td>
+<td>Darken</td>
+<td>HC 8 kHz</td>
+<td>Off</td>
+<td>Off</td>
+<td>Soften bright noise, hats or distortion.</td>
+</tr>
+<tr>
+<td><code>05</code></td>
+<td>De-Mud</td>
+<td>Bell 300 Hz, -3 dB, Q 1</td>
+<td>Off</td>
+<td>Off</td>
+<td>Reduce low-mid buildup.</td>
+</tr>
+<tr>
+<td><code>06</code></td>
+<td>De-Box</td>
+<td>Bell 650 Hz, -3 dB, Q 1.41</td>
+<td>Off</td>
+<td>Off</td>
+<td>Reduce a boxy or cardboard tone.</td>
+</tr>
+<tr>
+<td><code>07</code></td>
+<td>De-Harsh</td>
+<td>Bell 3.2 kHz, -3 dB, Q 1</td>
+<td>Off</td>
+<td>Off</td>
+<td>Tame aggressive upper mids.</td>
+</tr>
+<tr>
+<td><code>08</code></td>
+<td>Air</td>
+<td>HS 10 kHz, +2 dB</td>
+<td>Off</td>
+<td>Off</td>
+<td>Gently open a dark voice or pad; also raises noise.</td>
+</tr>
+<tr>
+<td><code>09</code></td>
+<td>Vocal Focus</td>
+<td>LC 90 Hz</td>
+<td>Bell 300 Hz, -2 dB, Q 1</td>
+<td>Bell 2.5 kHz, +2 dB, Q 0.71</td>
+<td>Reduce rumble and mud, add articulation.</td>
+</tr>
+<tr>
+<td><code>0A</code></td>
+<td>Bass Read</td>
+<td>LC 30 Hz</td>
+<td>Bell 250 Hz, -2 dB, Q 1</td>
+<td>Bell 900 Hz, +2 dB, Q 0.71</td>
+<td>Emphasise existing bass harmonics on small speakers.</td>
+</tr>
+<tr>
+<td><code>0B</code></td>
+<td>Kick Shape</td>
+<td>Bell 65 Hz, +2 dB, Q 0.71</td>
+<td>Bell 300 Hz, -3 dB, Q 1</td>
+<td>Bell 3 kHz, +2 dB, Q 1</td>
+<td>Weight and attack, less cardboard. Tune 65 Hz to the kick.</td>
+</tr>
+<tr>
+<td><code>0C</code></td>
+<td>Snare Shape</td>
+<td>LC 100 Hz</td>
+<td>Bell 200 Hz, +2 dB, Q 1</td>
+<td>Bell 5 kHz, +2 dB, Q 0.71</td>
+<td>Clean sub, add body and crack.</td>
+</tr>
+<tr>
+<td><code>0D</code></td>
+<td>Smile</td>
+<td>LS 100 Hz, +2 dB</td>
+<td>Bell 800 Hz, -1.5 dB, Q 0.71</td>
+<td>HS 8 kHz, +2 dB</td>
+<td>Broad, gentle low/high emphasis.</td>
+</tr>
+<tr>
+<td><code>0E</code></td>
+<td>Warm Tilt</td>
+<td>LS 250 Hz, +1.5 dB</td>
+<td>HS 2.5 kHz, -1.5 dB</td>
+<td>Off</td>
+<td>Warmer overall balance; an approximate tilt.</td>
+</tr>
+<tr>
+<td><code>0F</code></td>
+<td>Nasal</td>
+<td>LC 250 Hz</td>
+<td>Bell 1.2 kHz, +5 dB, Q 2</td>
+<td>HC 6 kHz</td>
+<td>Pinched voices, narrow leads and metallic percussion.</td>
+</tr>
+<tr>
+<td><code>10</code></td>
+<td>Telephone</td>
+<td>LC 350 Hz</td>
+<td>Bell 1.5 kHz, +2 dB, Q 1</td>
+<td>HC 3.5 kHz</td>
+<td>Band-limited voices, breaks and transitions.</td>
+</tr>
+<tr>
+<td><code>11</code></td>
+<td>Low Tame</td>
+<td>LS 120 Hz, -3 dB</td>
+<td>Off</td>
+<td>Off</td>
+<td>Reduce excess bass without removing it.</td>
+</tr>
+<tr>
+<td><code>12</code></td>
+<td>Bright Tilt</td>
+<td>LS 250 Hz, -1.5 dB</td>
+<td>HS 2.5 kHz, +1.5 dB</td>
+<td>Off</td>
+<td>Brighter overall balance.</td>
+</tr>
+<tr>
+<td><code>13</code></td>
+<td>Sub Isolate</td>
+<td>HC 120 Hz</td>
+<td>Off</td>
+<td>Off</td>
+<td>Keep only the low end for a layer or effect.</td>
+</tr>
+<tr>
+<td><code>14</code></td>
+<td>Notch Search</td>
+<td>Bell 1 kHz, -9 dB, Q 8</td>
+<td>Off</td>
+<td>Off</td>
+<td>Move the frequency onto a specific ringing resonance.</td>
+</tr>
+</tbody>
+</table>
+<p>These are not universal fixes: adjust frequency and gain to the source, compare
+at similar loudness and leave headroom for boosts. Notch Search requires tuning;
+a static EQ is not a de-esser, and Bass Read cannot create missing harmonics.</p>
 <h3 id="ay-classic-ay-plus-and-ay-sample">AY Classic, AY Plus and AY Sample</h3>
 <p>These are the original ChipNomad AY/YM engines. AY Classic exposes hardware-style tone, noise and envelope controls. AY Plus adds software oscillators and richer modulation. AY Sample reproduces a sample through AY-style volume levels and is distinct from the Sampler engine.</p>
 <h4 id="ay-classic">AY Classic</h4>
@@ -587,11 +1173,50 @@ covers 200 Hz to 20 kHz; Decay covers 200 ms to 2 s.</p>
 <h3 id="bogie">Bogie</h3>
 <p><strong>Bogie</strong> is a native one-shot drum synthesiser. Tracker notes set pitch and the tracker/instrument volume sets level; each trigger has its own internal decay, so it has no ADSR page. Its model picker groups the 12 models by sound: <strong>Body / Tonal</strong> (<code>Kick</code>, <code>Tom</code>, <code>FM</code>, <code>Clave</code>), <strong>Noise / Snap</strong> (<code>Snare</code>, <code>Clap</code>, <code>Noise</code>, <code>Shaker</code>) and <strong>Metal / Bright</strong> (<code>Hat</code>, <code>Rim</code>, <code>Cowbell</code>, <code>Cymbal</code>).</p>
 <p>Its six macros are <strong>Decay</strong>, <strong>Tone</strong>, <strong>Sweep</strong>, <strong>Noise</strong>, <strong>FM</strong> and <strong>Drive</strong>. Their labels adapt where useful (for example, Kick's Noise is <code>Click</code>, and Cowbell's FM is metallic cross-modulation). Every macro is active on every model, but its musical role changes with the model: Sweep can alter pitch, burst spacing or metallic spread; FM can add cross-modulation, a metallic layer or a ring-like overtone. The lower half of each range is intended for conventional drum sounds; the upper half deliberately opens wider timbral morphs and more synthetic results.</p>
+<p><strong>Clap</strong> is an 808-inspired noise-only model, not an exact circuit emulation. It has <strong>Decay</strong>, <strong>Tone</strong>, <strong>Spacing</strong>, <strong>Width</strong>, <strong>Slaps</strong> and <strong>Drive</strong>. Slaps selects <strong>1 to 8</strong> hands, with <strong>4</strong> at the centre (<code>80</code> in the raw hexadecimal control); choosing Clap in the model editor starts at 4. The sound page displays the actual hand count and edits it one hand at a time. The count is captured at each note trigger; modulation, MIDI CC, motion and <code>DFM</code> still use the full <code>00</code>-<code>FF</code> control range.</p>
+<p>Each hand retriggers its own short exponential envelope. The last hand also starts a separate noise tail: <strong>Decay</strong> controls that tail without weakening or cutting off later hands, even at minimum Decay. <strong>Spacing</strong> ranges from approximately 4 to 30 ms (10 ms at the centre). <strong>Tone</strong> moves the noise band's centre from 650 to 2600 Hz; <strong>Width</strong> opens it from narrow/coloured to broad/atonal, with level compensation so narrow settings do not become faint. There is no pitched oscillator or resonant source, and tracker note pitch does not change this model's sound. Drive and the optional shared filter can further colour it; disable that filter for the unmodified noise clap.</p>
+<p>Existing Clap instruments remain loadable, but sound different: their former Noise byte now controls Width and their former FM/ToneMix byte controls Slaps. <code>DNO</code> and <code>DFM</code> retain their slots with these new meanings; the other Bogie models and DigiSophie are unchanged.</p>
 <p>Every model can use the shared LP/BP/HP multimode filter, with Clean, Classic, Aggro, Acid, Roar or Snarl character, cutoff and resonance. Clean, Classic, Aggro and Acid expose <code>12</code>/<code>24 dB</code> slope; Roar and Snarl expose Color instead. Bogie supports all of its active macros plus Volume, Pitch, Cutoff and Resonance as modulation and motion-recording destinations. Use short Decay with Cowbell for sharp phonk attacks; increase FM for a harder, more metallic bell.</p>
+<p>Bogie and DigiSophie smooth retriggers and cuts over 2 ms to reduce clicks; Bogie's initial percussive attack is unchanged.</p>
 <p>On the Modulation screen, press <strong>EDIT</strong> on a source to choose a family (Envelopes, LFO or Sticks), then its source. <strong>Left</strong> and <strong>Right</strong> still cycle sources directly.</p>
+<p>Changing an instrument's <strong>Type</strong> keeps its four modulation sources, all source
+parameters and signed amounts. Shared destinations (Volume, Pitch, filter,
+envelope, pan, sends, modulator parameters and inserts) keep their function when
+the new engine supports it. Engine-specific controls follow their logical order:
+first macro to first macro, second to second, and so on. If the new engine has
+fewer controls, the destination uses its last available macro; a missing shared
+function or an engine with no suitable control uses <strong>Off</strong>. Source restrictions
+still apply. A message reports adjusted destinations. The same position can have
+a different musical role, and switching back does not recover an earlier
+destination. Choosing <strong>None</strong> still clears the instrument; loading an instrument
+or preset still loads that sound's own modulations.</p>
+<h3 id="digisophie">DigiSophie</h3>
+<p>Choose <strong>Drums &gt; DigiSophie</strong> for the MIT-licensed DigiSophie models <strong>FUSE</strong>,
+<strong>BOOM</strong>, <strong>PIPE</strong> and <strong>SHARD</strong>. The original fixed-point oscillator core is
+used, not Digitakt firmware or samples. Tracker notes set pitch; shared volume,
+filter and ADSR controls shape the result.
+Projects and instrument files preserve the ADSR settings. Older DigiSophie
+files without ADSR fields load with a neutral envelope, so they play immediately
+without changing the engine.</p>
+<p>The six controls are <strong>Decay</strong>, <strong>Color</strong>, <strong>Sweep</strong>, <strong>Metal</strong>, <strong>FBK</strong> and
+<strong>Fold</strong>. Decay adds a one-shot amplitude falloff (about 18 ms to 4 seconds);
+the ADSR can further shape it and note-off starts Release. Sweep is bipolar:
+<code>80</code> is neutral, lower values sweep up from below the note and higher values
+sweep down from above it. Color changes inharmonic character, Metal controls
+FM/ring intensity, FBK controls oscillator feedback and Fold is the original
+level-compensated wavefolder (<code>00</code> bypasses it).</p>
+<p>All six controls support modulation, motion recording and the existing drum
+FX: <code>DDC</code> Decay, <code>DTO</code> Color, <code>DSW</code> Sweep, <code>DNO</code> Metal, <code>DFM</code> Feedback and <code>DDR</code>
+Fold. <code>DMD00-03</code> selects the model; <code>DCF</code> and <code>DRS</code> control the shared filter.
+DigiSophie works in Layer instruments. Its 48 kHz DSP is streamed through a
+small fixed buffer and resampled for the device rate; no sample loading or
+voice allocation occurs during rendering. High polyphony still needs a
+target-console performance check.</p>
 <h3 id="sintered">Sintered</h3>
-<p><strong>Sintered</strong> is a native one-shot digital percussion synth. Notes set its fundamental pitch; its seven models are <code>Knot</code>, <code>Shard</code>, <code>Burst</code>, <code>Comb</code>, <code>Logic</code>, <code>Melt</code> and <code>Squall</code>. Every model has <strong>Decay</strong> and <strong>Motion</strong>, plus model-specific controls: Knot uses Mod/Ratio/Spread/Fold, Shard Mod/Ratio/Feedback/Bite, Burst Mod/Noise/Color/Feedback, Comb Mod/Time/Damping/Regen, Logic Mod/Rate/Pattern/Crush, Melt Mod/Ratio/Chaos/Drive and Squall FM/Detune/Voices/Clip.</p>
-<p>Motion is an internal macro envelope, not pitch glide: values below <code>80</code> use an AD shape, <code>80</code> disables it, and values above <code>80</code> use a decay-only shape. Moving farther from the centre makes the sweep deeper and longer. Its destinations are fixed per model, so Sintered stays predictable in tracker patterns: Knot animates Mod/Fold; Shard Feedback/Bite; Burst Noise/Color/Feedback; Comb Damping/Regen; Logic Rate/Crush; Melt Chaos/Drive; Squall FM. All models reset their state on a note trigger and bound internal feedback for repeatable hits.</p>
+<p><strong>Sintered</strong> is a native one-shot digital percussion synth. Notes set its fundamental pitch; its seven models are <code>Knot</code>, <code>Crease</code>, <code>Burst</code>, <code>Comb</code>, <code>Logic</code>, <code>Melt</code> and <code>Squall</code>. Every model has <strong>Decay</strong> and <strong>Motion</strong>, plus model-specific controls: Knot uses Mod/Ratio/Spread/Fold, Crease Mod/Ratio/Feedback/Bite, Burst Mod/Noise/Color/Feedback, Comb Mod/Time/Damping/Regen, Logic Mod/Rate/Pattern/Crush, Melt Mod/Ratio/Chaos/Drive and Squall FM/Detune/Voices/Clip.</p>
+<p>The seventh control, <strong>Gate</strong>, is a toggle: <strong>OFF</strong> preserves the one-shot decay (including in older projects); <strong>ON</strong> sustains the note while its gate is open, then fades out using <strong>Decay</strong> on note-off. Press <strong>EDIT</strong> to toggle it. Motion and the initial impact still run once per trigger; retriggering resets the voice in either mode.</p>
+<p>Motion is an internal macro envelope, not pitch glide: values below <code>80</code> use an AD shape, <code>80</code> disables it, and values above <code>80</code> use a decay-only shape. Moving farther from the centre makes the sweep deeper and longer. Its destinations are fixed per model, so Sintered stays predictable in tracker patterns: Knot animates Mod/Fold; Crease Feedback/Bite; Burst Noise/Color/Feedback; Comb Damping/Regen; Logic Rate/Crush; Melt Chaos/Drive; Squall FM. All models reset their state on a note trigger and bound internal feedback for repeatable hits.</p>
+<p>Sintered smooths note attacks, retriggers and cuts over 2 ms to reduce clicks, including when playing chords.</p>
 <h3 id="monksynth">MonkSynth</h3>
 <p>MonkSynth is a vocal synthesiser. Shape its vowel, voice character, breath,
 glide, vibrato, unison and delay from the Instrument page. EDIT opens every
@@ -615,17 +1240,20 @@ The shared Trigger FX group retains TDC/TCL without duplicate envelope entries.<
 <p><strong>MME</strong> (Multi Modulation Engine) is a two-oscillator synth dedicated to interactions between oscillators. Its models are <code>Ring</code>, <code>Fold</code>, <code>Cross</code>, <code>VPM</code>, <code>Sync</code>, <code>Logic</code> and <code>Vocode</code>. Both oscillators are internal and follow tracker notes; <code>Interval</code> sets their relationship.</p>
 <p>The six macros are <strong>Waves</strong>, <strong>Interval</strong>, <strong>Amount</strong>, <strong>Flow</strong>, <strong>Feedback</strong> and <strong>Shaper</strong>. Waves selects musical A/B waveform pairs. Amount controls the model's core interaction, Flow changes its direction or algorithm variant, and Feedback is bounded but becomes deliberately wild at the end of its range. Shaper is a shared final stage which moves from clean through saturation to wavefolding.</p>
 <p>MME uses the shared LP/BP/HP multimode filter and ADSR. All six macros, Cutoff and Resonance are available to modulation and motion recording. Hold <strong>EDIT</strong> on Model to open the model popup.</p>
+<p>The modulation <strong>Dest</strong> fields and destination popup use the current model's parameter names for both MME and Sintered. <strong>INSERT FX</strong> popup entries show the <code>F11</code>-<code>F28</code> code followed by the parameter description; the footer identifies the insert module and its full parameter name.</p>
 <h3 id="audio-in">Audio in</h3>
-<p>Choose <strong>Utility &gt; Audio in</strong> to process a live stereo input on a track. On <strong>SOURCE</strong>, choose <strong>External</strong> or one of the eight internal tracks. An internal source taps that track after its inserts and reroutes it to Audio in, so the source is no longer sent directly to the mixer. The resulting sound follows Audio in's notes, filter and envelope, then the destination track's inserts and mixer settings. Select <strong>Device &gt; [Open]</strong> to enable hardware input, open its settings and arm an external source; <strong>Back</strong> returns to the instrument. You can also reach these settings through <strong>Settings &gt; Audio &gt; Input devices</strong>. Then enter notes in a phrase using this instrument. Any note opens the ADSR; note-off starts its release. The note pitch does not transpose the incoming audio. Without a note, the input stays silent on this track.</p>
+<p>Choose <strong>Utility &gt; Audio in</strong> to process a live stereo input on a track. On <strong>SOURCE</strong>, choose <strong>External</strong> or one of the eight internal tracks. An internal source taps that track after its inserts and reroutes it to Audio in with a delay of 512 samples, so the source is no longer sent directly to the mixer. The resulting sound follows Audio in's notes, filter and envelope, then the destination track's inserts and mixer settings. Select <strong>Device &gt; [Open]</strong> to enable hardware input, open its settings and arm an external source; <strong>Back</strong> returns to the instrument. You can also reach these settings through <strong>Settings &gt; Audio &gt; Input devices</strong>. Then enter notes in a phrase using this instrument. Any note opens the ADSR; note-off starts its release. The note pitch does not transpose the incoming audio. Without a note, the input stays silent on this track.</p>
 <p>The <strong>Input level</strong> meter shows the selected source before Audio in's envelope and filter, including while no note is playing. For an internal source, this includes the source track's inserts. The track waveform shows Audio in's signal during playback.</p>
 <p>The stereo input passes through the instrument's <strong>FILTER</strong> and <strong>ADSR</strong>, then the track's inserts, volume, pan and effect sends. The filter and envelope controls work like those on the Sampler. Leave the Sampler's dry input <strong>MON</strong> off if you only want to hear the processed signal.</p>
+<p>Consecutive notes retrigger the ADSR from its current level without resetting a running filter. With sustain at <code>FF</code> and attack/decay at <code>00</code>, repeated notes keep the input open continuously. Attack and decay settings shape the next note; changing them does not restart an already held envelope.</p>
 <p>The Sampler can record an input while Audio in processes it. Select the Audio in track as the Sampler's track source to record its processed output, including its track inserts. Offline song export has no live input: record or bounce the performance into a sample first. Audio in uses the active capture device, shared by the armed inputs.</p>
 <h3 id="layer">Layer</h3>
 <p>Choose <strong>Utility &gt; Layer</strong> to play as many as three other instrument slots from one tracker note. Each <code>L1</code>-<code>L3</code> row selects an instrument, adds a per-layer transpose and sets its level. Empty rows stay silent. A Layer cannot select another Layer.</p>
-<p>The transpose control is finest around <code>0</code> cents. From <code>-100</code> or <code>+100</code> cents onward it locks to exact semitones, up to <code>-2400</code> or <code>+2400</code>. Audio in ignores transpose; MIDI Out rounds it to the nearest semitone. Each child keeps its own volume, pan, EQ and modulation. Its Layer level is applied next, then the Layer instrument's volume, pan and EQ process the combined sound. Instrument FX on the Layer's tracker row affect every selected child that supports that FX; track FX and inserts process the combined result once.</p>
+<p>Unused Layer instruments do not activate child-voice processing. When switching back to a normal instrument, retiring child voices finish their de-click tails before that processing is disabled; no CPU-saving toggle is needed.</p>
+<p>The transpose control is finest around <code>0</code> cents. From <code>-100</code> or <code>+100</code> cents onward it locks to exact semitones, up to <code>-2400</code> or <code>+2400</code>. Audio in ignores transpose; MIDI Out rounds it to the nearest semitone. Each child keeps its own volume, pan, EQ and modulation. Free-running LFOs keep their phase across Layer notes, just as when playing the child directly; retrigger-mode LFOs restart. Its Layer level is applied next, then the Layer instrument's volume, pan and EQ process the combined sound. Instrument FX on the Layer's tracker row affect every selected child that supports that FX; track FX and inserts process the combined result once.</p>
 <p>The Layer modulation page offers <code>L1 Cents</code>/<code>L1 Vol</code> through <code>L3 Cents</code>/<code>L3 Vol</code>, so each child's tuning and level can move independently. <code>Volume</code> controls the whole Layer. When you open a referenced child's instrument page while the Layer plays, its scope and live control bars follow that child.</p>
 <p>Lane FX <code>L1C</code>/<code>L1V</code> through <code>L3C</code>/<code>L3V</code> automate the same per-child controls from a phrase or table. A cents value of <code>00</code> is -2400 cents, <code>80</code> is neutral and <code>FF</code> is +2400 cents; volume uses the normal <code>00</code>-<code>FF</code> range. Modulation is applied after these Lane FX, so both can shape the same line.</p>
-<p>Layer presets store instrument slot numbers, not copies of the selected instruments. After loading a Layer <code>.cni</code> into another project, put the intended instruments in those same slots or reselect them. Audio in children may use internal tracks; routing loops retain the normal one-audio-block delay and can feed back, so lower the involved levels before trying them.</p>
+<p>Layer presets store instrument slot numbers, not copies of the selected instruments. After loading a Layer <code>.cni</code> into another project, put the intended instruments in those same slots or reselect them. Audio in children may use internal tracks; routing loops include the normal 512-sample delay and can feed back, so lower the involved levels before trying them.</p>
 <h3 id="midi-out">MIDI Out</h3>
 <p><strong>MIDI Out</strong> (desktop only) drives an external MIDI device instead of synthesizing audio: triggering a note sends a real MIDI Note On on the instrument's <strong>Channel</strong> (<code>1-16</code>) and, when the note ends, the matching Note Off. Volume becomes velocity, and a chord track's voices each get their own Note On/Off. There is no audio to hear from ChooChooTracker itself - select the output device under <a href="#12-settings">Settings</a> first. See <a href="#14-midi">MIDI</a> for the full picture, including sound preview from a MIDI keyboard.</p>
 <p><strong>Program</strong> and <strong>Bank high/low</strong> (CC0/CC32) are optional - shown as <code>--</code> when off, <code>Clear</code> toggles a field off and remembers its value. When set, they are sent once, right before the next note, whenever they differ from what that channel was last told (not before every note, which would retrigger the receiving device's own envelopes/patch).</p>
@@ -737,10 +1365,29 @@ The shared Trigger FX group retains TDC/TCL without duplicate envelope entries.<
 <li><code>TRIG</code> reproduces the module with TRIG connected and LEVEL unpatched</li>
 <li><code>VCA</code> holds LEVEL open and applies the tracker ADSR after the voice</li>
 </ul>
+<h4 id="fatty">Fatty</h4>
+<p>Fatty is a tuned bass synth with a main oscillator, an optional octave-down
+sub oscillator, drive, and pitch glide. Glide <code>00</code> changes pitch immediately.
+The original oscillator shapes, drive and note transients are preserved.
+OSC and Sub pickers use <strong>EDIT + [LEFT/RIGHT]</strong> to cycle their waveforms.
+The right-column filter Type edits the filter independently of Sub.
+Projects and presets from the pre-merge Fatty test builds remain loadable;
+Fatty now uses its own type ID without replacing DigiSophie.</p>
+<ul>
+<li><code>TRIG</code> is a one-shot: <strong>D</strong> sets decay and <strong>C</strong> softens the attack.
+  Note Off does not cut the pluck. The VCA attack and ADSR preview are inactive.</li>
+<li><code>VCA</code> uses Fatty's original linear timing (up to four seconds for attack,
+  decay and release, with a three-millisecond minimum release). Each note
+  restarts the attack and resets the filter;
+  glide preserves oscillator pitch continuity independently of the envelope.
+  Note Off starts release.</li>
+<li>Switching envelope modes while sounding restarts the envelope using the
+  new mode's parameters. A short output transition bridges retriggers.</li>
+</ul>
 <h4 id="sampler">Sampler</h4>
 <p>This clean Sample engine plays mono or stereo PCM samples loaded into RAM.</p>
 <ul>
-<li>Tap <strong>Sample</strong> to load an uncompressed <code>8-bit</code>, <code>16-bit</code> or <code>24-bit</code> PCM WAV. Press <strong>PLAY</strong> in the browser to audition the highlighted file.</li>
+<li>Tap <strong>Sample</strong> to load an uncompressed <code>8-bit</code>, <code>16-bit</code> or <code>24-bit</code> PCM WAV. In the file browser, hold <strong>PLAY</strong> to audition the highlighted file, use <strong>Up/Down</strong> while holding it to audition other files, and release <strong>PLAY</strong> to stop. Folders are silent.</li>
 <li>When a sample is loaded, <strong>EDIT</strong> appears next to its name. Tap it to open the Sample Edit screen. <strong>OPT</strong> or <strong>SELECT + [LEFT]</strong> returns to the instrument.</li>
 <li>The Sample Edit screen shows the filename (with a <code>*</code> marker when the sample in RAM differs from the file on disk), a format readout (sample rate, channels), a tall waveform, and the <strong>Region</strong>, <strong>Select</strong>, <strong>Loop</strong>, <strong>Slice</strong>, <strong>Process</strong> and <strong>File</strong> fields.</li>
 <li>Processing edits start in RAM. Project saves and autosaves embed the current sample audio in the <code>.cct</code>; <strong>Save</strong>/<strong>Save As</strong> in Sample Edit writes the separate WAV. The <code>*</code> marker means the sample in RAM differs from that WAV. Loading another sample replaces the current audio in RAM and resets the Region to the full sample (Start <code>00</code>, End <code>FF</code>).</li>
@@ -879,6 +1526,14 @@ The shared Trigger FX group retains TDC/TCL without duplicate envelope entries.<
 <p>Open <strong>Settings → Audio → Input devices</strong> before recording from a microphone or USB audio interface. Opening this list enables hardware input and shows the inputs currently available to the device. If an armed interface is disconnected, capture is interrupted and the audio handler restarts so the app can continue running. If you were recording, press <strong>STOP</strong> to finish the interrupted take. After reconnecting, select <strong>[Refresh]</strong> and check that the intended input is armed before recording again; reconnecting alone does not reliably re-arm it. <strong>[List]</strong> re-reads the current input list without restarting audio.
 To turn an input off, select its <strong>[x]</strong> box in that list and press <strong>EDIT</strong>. To close hardware capture completely, select <strong>Audio Input</strong> in <strong>Settings → Audio</strong> and press <strong>EDIT</strong> to switch it to <code>OFF</code>; press <strong>EDIT</strong> again to restore it. The selected interfaces are remembered. Open <strong>Input devices</strong> to choose or refresh them. This switch does not disable routing between the tracker's own tracks.</p>
 <p>Select an input's <strong>ARM</strong> box to make it available to the Sampler recorder; its small meter shows the incoming level. Arm one interface at a time: this version opens only the first armed interface, even if several boxes are checked. Your selection is remembered by device name, so an unavailable interface stays unarmed rather than being replaced by another input. Press <strong>OPT</strong> to return to Audio settings.</p>
+<p>On TrimUI Smart Pro with NextUI, the internal <code>audiocodec</code> input also needs its microphone route enabled outside the tracker, for example with ChooChooHacker. If arming fails, try the default 48 kHz sample rate; capture support at other rates depends on the device.</p>
+<p>To sample audio from a compatible phone or computer on TrimUI Smart Pro with NextUI:</p>
+<ol>
+<li>Connect the source to the console's USB-C device port with a data cable. In <a href="https://github.com/paiheulevrai/ChooChooHacker#try-usb-audio-in-experimental">ChooChooHacker</a>, select <strong>Test USB audio IN</strong> and confirm. This mode is experimental and the source must support USB audio output.</li>
+<li>Launch the Tracker Pak (save your work and relaunch if it was already open). Leave <strong>Audio Output</strong> on <code>Default</code> to keep listening through the console.</li>
+<li>Enable <strong>Audio Input</strong>, arm <code>UAC1_Gadget</code> in <strong>Input devices</strong>, then play audio on the source and record it in the Sampler.
+When launching the NextUI Pak with ChooChooHacker's USB audio IN active, keep <strong>Audio Output</strong> on <code>Default</code> to play through the console while capturing from <code>UAC1_Gadget</code>. If you enabled USB audio IN after opening the tracker, save your work and relaunch it.</li>
+</ol>
 <h5>Recording audio input</h5>
 <p>On the Sample instrument screen, <strong>REC</strong> (or <strong>EDIT/REC</strong> when a sample is loaded) opens the sample editor, which hosts recording and editing in one screen. Arm inputs on the <strong>Settings → Audio → Input devices</strong> screen first (see <a href="#audio-input">Audio input</a>). The editor's top rows control recording:</p>
 <ul>
@@ -891,12 +1546,15 @@ To turn an input off, select its <strong>[x]</strong> box in that list and press
 <p>Recordings are written at the selected audio sample rate as stereo 16-bit WAV files. Track sources capture what the track's instruments render (post-FX); external sources capture the device input directly.</p>
 <h4 id="2xscwf">2xSCWF</h4>
 <p>2xSCWF is a dual single-cycle waveform oscillator. Load 1 mono WAV containing exactly 1 period into each oscillator. Both oscillators read forwards and wrap at the end of their cycle.</p>
+<p>New instruments with the standard filter and ADSR use a short attack and release by default to reduce clicks. Existing instruments retain their saved settings, and either control can still be set to <code>00</code>.</p>
 <p>Mix crossfades A and B.</p>
 <p>Detune is fine and exponential from unison through <code>+200 ct</code>, then moves in semitone steps from <code>+3 st</code> to <code>+24 st</code>.</p>
 <p>2xSCWF treats each file as a 1-cycle table and reads it exactly once per oscillator cycle. This lets you blend and detune 2 single-cycle waves.</p>
+<p>On consecutive notes, 2xSCWF preserves the phase and filter history of an active voice while retriggering its envelope, reducing clicks. After the voice ends, the next note starts with fresh oscillator and filter state.</p>
 <p>The factory <code>waveforms/AKWF/</code> folder contains waveforms from the Adventure Kid library. Plenty more are available online if you want to expand the collection.</p>
 <h4 id="byowtbl">BYOWTBL</h4>
 <p>BYOWTBL is a dual wavetable oscillator compatible with Serum tables. Each oscillator loads a mono WAV containing consecutive single-cycle frames. <code>Pos A</code> and <code>Pos B</code> scan their tables independently from <code>00</code> to <code>FF</code>. The engine interpolates linearly within each frame and between adjacent frames. <code>Mix</code> crossfades the oscillators, and <code>Detune</code> offsets oscillator B.</p>
+<p>Like 2xSCWF, BYOWTBL preserves an active voice's phase and filter history across consecutive notes while retriggering its envelope.</p>
 <h2 id="6-modulation-and-motion-recording">6. Modulation and motion recording</h2>
 <p>Each instrument can have up to 4 modulation slots. Audio instruments can target <strong>Instrument Pan</strong> or <strong>Track Pan</strong>; both use <code>00</code> for left, <code>80</code> for centre and <code>FF</code> for right.</p>
 <p>The available modulation types are:</p>
@@ -910,13 +1568,112 @@ To turn an input off, select its <strong>[x]</strong> box in that list and press
 <li>SLIN - linear joystick control</li>
 <li>SRAT - rate-based joystick control</li>
 <li>Sequence - reads the tracker sequence as a modulation signal: <strong>PITCH</strong> is the final sequenced pitch, <strong>VOL</strong> is the final sequenced volume, and <strong>TRANCE GATE</strong> is an independent rhythmic modulator. Its Motif, Rate and Length select the gate pattern; Trigger chooses whether it is free-running, retriggered per note, or restarted at Phrase or Chain boundaries. Closed gates output zero, open gates output half level, and Accents distributes full-level gates euclidically across the active gates. It does not use or change a track insert.</li>
+<li>Audio - follows the amplitude of a selectable <strong>internal Track 1-8</strong>, without muting that track or requiring an Audio Input instrument. See <a href="#audio-envelope-follower">Audio envelope follower</a>.</li>
 </ul>
 <p>The list of modulation destinations depends on the instrument type.</p>
 <p>For a <code>Cutoff</code> destination, Amount is exponential with a quadratic response: 25% reaches 4.5 semitones, 50% reaches 18 semitones, 75% reaches 40.5 semitones, and 100% reaches six octaves. This keeps fine control at low amounts while still allowing deep sweeps.</p>
 <p>When an ADSR or AHD envelope targets Volume, it becomes the instrument's volume envelope. An LFO targeting Volume offsets the current output volume instead.</p>
 <p>The modulation amount can be positive or negative. Its range depends on the destination. If the destination's full range is <code>127</code> or less, as it is for most parameters, the amount defines an absolute range. Wider destinations such as pitch use a scaled amount.</p>
+<p>Changing a slot's Source clears that slot's destination and amount, cancelling its
+previous modulation. Select a destination and depth again to use the new source.
+Other slots are unchanged. Runtime modulation state is also reset when its source
+or destination changes, including in Layer children.</p>
 <p>PITCH and VOL Sequence sources have a <strong>Mode</strong>. <strong>Normal</strong> keeps the tracker value audible while also using it as modulation. <strong>Bypass</strong> makes it a source only: PITCH retriggers at the last pitch (or C-4 for the first note), and VOL keeps the last audible level. Trance Gate is already source-only. If any active Sequence slot bypasses PITCH or VOL, bypass wins. To prevent feedback, PITCH and VOL cannot target Pitch or Volume.</p>
-<p>All duration parameters, including attack, hold, decay and period, are measured in ticks.</p>
+<p>The Trance Gate insert and Sequence source both offer preset patterns <code>00</code>–<code>3F</code> (up to 16 steps) and eight user patterns <code>40</code>–<code>47</code>, mapped to AY wavetables <code>00</code>–<code>07</code> (up to 32 steps). For user patterns, <code>0</code> closes the gate and any other value opens it; Length selects how many steps are used and defaults to 16. For all 32 steps, set insert Length to <code>1F</code> or Sequence Length to <code>32</code>. User and preset patterns use the same rate and trigger behavior: at <code>1/16</code>, each gate step lasts six ticks, so 16 steps span 16 sequencer rows at the default groove and track speed. Notes restart the track insert's pattern; the Sequence source follows its selected Trigger setting. On a user Pattern/Motif, double-tap <strong>EDIT</strong> to open its AY wavetable; <strong>SHIFT + UP</strong> returns to the insert or modulation screen.</p>
+<p>These are the project's shared AY wavetables, not copies: editing or importing one also changes any AY instruments or wavetable LFOs using it, and vice versa. Existing waves are never replaced automatically. They are saved with the project and can be exported/imported with the AY editor's <strong>Save/Load</strong> buttons (<code>.aywave</code>); export the waves separately when sharing an instrument that uses a user gate.</p>
+<p>Envelope/LFO duration parameters are measured in ticks, except the Audio follower's Attack and Release, which are independent of song tempo.</p>
+<h3 id="audio-envelope-follower">Audio envelope follower</h3>
+<p>Choose <strong>TRK AUDIO &gt; ENV FOLLOWER</strong> in a modulation slot's Source menu, then select the source
+<strong>Track</strong> and a normal destination. This source uses internal audio only, not
+microphones or other external inputs.</p>
+<ul>
+<li><strong>Atk / Rel</strong>: Attack and Release, <code>00-FF</code>, from immediate to a one-second
+  time constant, with a quadratic curve for finer control at short times.
+  The status line shows milliseconds while editing.</li>
+<li><strong>Sens</strong>: input sensitivity, <code>00</code> off, <code>40</code> unity, <code>FF</code> about 4x gain.</li>
+<li><strong>Amt</strong>: signed depth. Positive values raise the destination with the source's
+  amplitude; negative values allow ducking or sidechain movement without a
+  compressor.</li>
+</ul>
+<p>For example, select the kick track, set a fast attack and a longer release, then
+use negative Amount on Volume or a <strong>TF1/TF2 Parametric EQ</strong> gain destination.
+The follower reads the source after its track processing, before master
+effects, and follows the larger stereo-channel magnitude. Source silence
+releases the envelope; an unavailable source track also supplies silence.
+Mixer mute silences the source's audible output and sends, but does not stop
+its Audio modulation tap. Only selected muted sources keep rendering.
+For Plaits six-op FM models, Harmonics selects a preset on the next note trigger;
+use Timbre (brightness) or Morph (envelope control) for continuous movement.</p>
+<h3 id="track-audio-cross-modulation">Track audio cross-modulation</h3>
+<p>Choose <strong>TRK AUDIO &gt; AUDIO</strong> for raw audio modulation. Select the source Track,
+Sensitivity and signed Amount, then choose a <strong>Mode</strong>:</p>
+<ul>
+<li><strong>WAVE</strong>: signed source audio modulates the selected parameter every 8 samples,
+  using the existing destination range. Pitch is exponential pitch modulation,
+  not linear FM. Buffered engines still apply changes at their native block rate.</li>
+<li><strong>AM</strong>: multiplies the target output by <code>1 + source * Amount</code>.</li>
+<li><strong>RING</strong>: crossfades the dry output to signed multiplication; maximum positive
+  Amount is pure ring modulation. Negative Amount reverses the modulator.</li>
+<li><strong>DIODE</strong>: nonlinear diode ring modulation, using the diode transfer also
+  adapted from Mutable Instruments Warps in MME.</li>
+<li><strong>FOLD</strong>: combines the two signals in a wavefolder.</li>
+<li><strong>XOR</strong>: signed 12-bit digital cross-modulation.</li>
+<li>FOLD and XOR retain the carrier's instantaneous amplitude bound instead of
+  producing a full-scale signal from a quiet carrier; they introduce no automatic gain.</li>
+<li><strong>COMPARE</strong>: compares carrier and source to reshape the carrier's polarity.</li>
+<li><strong>VOCODER</strong>: a 12-band spectral envelope follower shapes the stereo carrier
+  with the source's spectrum. Cascaded bandpass filters preserve formant contrast;
+  input level following attenuates hot sources without hard clipping or capping
+  individual band envelopes. Quiet sources receive at most four times gain.
+  Attack is fixed at 1 ms; <strong>Rel</strong> controls release
+  from 5 ms to one second. Use a harmonically rich carrier and a strong source.
+  This is a compact original vocoder, not the complete Warps firmware.</li>
+</ul>
+<p>For a vowel test, sustain MonkSynth on track 1 around C-3 and CSAW on track 2
+around C-3. On CSAW select Audio, source track 1, OUTPUT, VOCODER, Amount <code>7F</code>,
+Sens <code>40</code> and Rel <code>40</code>. Change <code>MWV</code> on the <strong>MonkSynth track</strong>, not the carrier:
+<code>00</code>, <code>40</code>, <code>80</code>, <code>BF</code>, <code>FF</code> select A, E, I, O, U. Mute track 1 to hear only
+the vocoded carrier; its audio remains available to modulation. High MonkSynth
+notes have fewer harmonics to describe vowels. Rel <code>FF</code> holds band envelopes
+for one second and can smear rapid vowel changes.</p>
+<p>All audio engines offer these same modes. For audio-driven pitch modulation,
+select <strong>WAVE</strong>, then the <strong>Pitch</strong> destination. This uses the engine's existing
+pitch path and native update cadence, not an engine-specific linear FM/PM mode.
+Audio Input retains its existing destinations (volume and filter), without
+pitch shifting. Layer uses <strong>L1/L2/L3 Cents</strong> for its children's pitch.
+MIDI has no audio output for the output-processing modes.
+Experimental files saved with the removed engine-specific FM/PM modes are
+rejected explicitly rather than silently changing their sound.</p>
+<p>Raw modes use the stereo average, sensitivity-limited to -1..1 before signed
+Amount, except VOCODER which uses its input level follower instead.
+AM/RING affect the voice output before track processing, not master audio.
+Select track B on A and track A on B for reciprocal <strong>XM</strong>; no extra engine is
+created for WAVE/AM/RING or the four simple cross-modulators. Raw routing has a fixed 64-sample causal delay (1.33 ms at 48 kHz), also
+for self-modulation, so cycles are independent of rendering order and callback size.
+Only necessary sources are retained, including muted ones. WAVE parameter updates
+can be CPU-intensive, especially with Layer/polyphony; AM/RING process
+samples in blocks without reconfiguring engines per sample. Raw modulation can
+produce aliasing; there is no extra oversampling.
+WAVE uses FLFO's maximum 8-sample control interval (6 kHz at 48 kHz audio),
+aligned independently of callback size. AM/RING remain per-sample.
+Retriggering the same instrument keeps the follower's level.</p>
+<p>The new cross-modulators use <strong>OUTPUT</strong> (or OFF), not a parameter destination.
+Amount crossfades dry to processed audio; negative amounts invert the source.
+They process the summed voices once per instrument owner, after pan and before
+track tilt/EQ/inserts/sends. Layer children have independent processing, followed
+by any parent Layer processing. Multiple slots run in slot order.
+The vocoder prepares only the necessary owner/slot instances outside the audio
+callback; it does not duplicate a vocoder per chord voice. Its cost still scales
+with active tracks, Layer children and vocoder slots, so high-count configurations
+need target-console performance checks. Existing ENV/WAVE/AM/RING settings retain
+their saved identifiers and behavior.</p>
+<p>The source is read from the previous render block to make routing independent
+of track order and prevent recursive feedback. Without a faster FLFO, control
+blocks are at most 64 audio frames (about 1.45 ms at 44.1 kHz). Legacy chip
+parameters that are updated per tracker tick keep that update cadence. Layer
+children share the source audio tap, but each active modulation keeps its own
+follower settings. The source also works during offline bounce/export.</p>
+<h3 id="lfo-timing-and-shapes">LFO timing and shapes</h3>
 <p><strong>syncLFO</strong> is the former SLFO: set its ticks and multiplier for tempo-synced
 movement. Existing SLFO settings and songs keep the same timing.</p>
 <p>Use <strong>slowLFO</strong> for sweeps longer than the ordinary LFO can make. Its Period
@@ -952,6 +1709,7 @@ their respective boundaries.</p>
 <li><strong>STICK LIVE</strong> (<code>L1</code> by default) applies stick modulation without changing the phrase. In <strong>Settings &gt; Stick live mode</strong>, <code>HOLD</code> (the default) enables it while held; <code>TOGGLE</code> enables it on one press and disables it on the next; <code>FREE</code> leaves it permanently enabled. Releasing the button in <code>TOGGLE</code> leaves it enabled.</li>
 <li>During playback, hold <strong>MOTION RECORD</strong> (<code>L2</code>) to apply stick modulation and record changed destinations as absolute FX values.</li>
 <li>Hold <strong>MOTION ERASE</strong> (<code>R2</code>) to remove matching destination FX from the current row.</li>
+<li><strong>MOTION ERASE</strong> (the <strong>DEL</strong> control) removes FX matching active stick destinations and enabled MIDI CC mappings on playing tracks, even without moving the controller. It never clears notes, instruments, velocity or the <code>DEL</code> note-delay FX. Phrases do not store FX provenance: matching FX entered manually are also removed.</li>
 </ul>
 <p>The bottom-right <code>~</code> indicates active Stick live. Record (<code>*</code>, or <code>!</code> for overflow) and Erase (<code>x</code>) take indicator priority and remain momentary in both modes. Both enable live stick processing while held; releasing them leaves a separately enabled live toggle intact.</p>
 <p>The mode is saved with application settings, but the live toggle always starts off on launch. Changing modes clears the toggle: <code>HOLD</code> follows any currently held Stick live button, <code>TOGGLE</code> waits for a fresh press, and <code>FREE</code> is active immediately.</p>
@@ -961,6 +1719,7 @@ their respective boundaries.</p>
 <p>Tables are a core sound design tool in trackers. In Vortex Tracker terms, they combine instruments and ornaments, but they can do much more. If you know LSDj or NerdSEQ, the idea should already feel familiar.</p>
 <p>The Pitch column accepts relative (<code>~</code>) or absolute (<code>=</code>) pitch values in semitones. The Volume column is <code>00</code>-<code>7F</code>, applies to every engine on top of its envelope, and can be used for a gate: alternate <code>7F</code> and <code>00</code> then loop with <code>HOP 00</code>. The 4 FX lanes mostly match the lanes in a phrase, although a few FX behave differently in tables.</p>
 <p>Putting a <code>TIC</code> FX on the last table row sets the speed of that column and overrides the instrument's default table speed. Each FX column can run at a different tick speed. The Pitch and Volume columns follow the speed of the 1st FX column.</p>
+<p>Continuous table modifiers stay active throughout their table step, even when notes or several phrase loops pass before the next table step. Instrument and auxiliary table modifiers combine with the phrase FX; a phrase command on the same parameter takes precedence on that phrase row. Advancing the phrase does not repeat one-shot table actions such as MIDI CC sends, note retriggers or jumps.</p>
 <p>A 16-row table may look short next to a long Vortex Tracker instrument, but the <code>HOP</code> FX can create conditional loops such as "repeat these rows 5 times", as well as nested loops. With loops and independent FX column speeds, those 16 rows can go a surprisingly long way.</p>
 <h3 id="retrigger-mode">Retrigger mode</h3>
 <p>The <code>Retrig</code> field at the top of the Table screen selects when an already active table restarts. <code>Inst</code> is the default and compatible mode: a phrase row containing an instrument selects that instrument's default table and starts it at row <code>00</code>. <code>Phrase</code> restarts an active table when playback enters a phrase, <code>Chain</code> when it enters a chain, and <code>Free</code> leaves it running until the track stops or an explicit command replaces it.</p>
@@ -1063,7 +1822,7 @@ their respective boundaries.</p>
 <tr>
 <td><code>VSL</code></td>
 <td>signed <code>XX</code></td>
-<td>Adds <code>XX</code> to volume on every phrase/table row. Use <code>00</code> to stop.</td>
+<td>Slides by <code>XX</code> volume units per phrase/table row; <code>-1</code> is one step on the full <code>0-127</code> volume scale. Continues across note triggers; use <code>00</code> to stop.</td>
 </tr>
 <tr>
 <td><code>PAN</code></td>
@@ -1079,6 +1838,21 @@ their respective boundaries.</p>
 <td><code>RET</code></td>
 <td><code>XY</code></td>
 <td>Retriggers every <code>Y</code> ticks; <code>X</code> applies a volume change. <code>Y=0</code> stops retriggering.</td>
+</tr>
+<tr>
+<td><code>EUC</code></td>
+<td><code>XY</code></td>
+<td>Track FX, phrase-only: plays <code>X</code> evenly distributed hits over <code>Y+1</code> phrase rows, counting the initial trigger. <code>EUC4F</code> gives four hits on rows 0, 4, 8 and 12 of a sixteen-row period.</td>
+</tr>
+<tr>
+<td><code>REP</code></td>
+<td>signed <code>XX</code></td>
+<td>Repeats the preceding FX in the same column, adding <code>XX</code> to its command value at every new phrase row or table-column step. <code>01-7F</code> increases, <code>80-FF</code> decreases; values wrap on <code>00-FF</code>. <code>REP00</code> or a new command in that column stops it.</td>
+</tr>
+<tr>
+<td><code>RTO</code></td>
+<td><code>00-FF</code></td>
+<td>During REP, sets an inclusive maximum for an increasing value or minimum for a decreasing value. Applies the limit once and stops repeating when it is reached, without wrapping past it.</td>
 </tr>
 <tr>
 <td><code>DEL</code></td>
@@ -1167,6 +1941,49 @@ their respective boundaries.</p>
 </tr>
 </tbody>
 </table>
+<p><strong>EUC</strong> loops its <code>Y+1</code>-row period, reusing the same note and instrument
+until stopped. <code>Y=0</code> means one row; <code>Y=F</code> means sixteen. Excess hits
+are limited to one per row. <code>X=0</code> disables the retrigger pattern (a note written
+on that row still plays normally). A new written note/instrument, note-off,
+KIL or another EUC replaces/stops the running pattern. Row timing follows the
+track's groove and SPD rather than a fixed number of audio ticks.</p>
+<p><strong>REP/RTO</strong> are independent per FX column, including both tables and their
+individual speeds. REP advances on its own row and on following empty rows;
+it survives new note/instrument triggers. RTO is the exception to the rule that
+a new command stops REP. A repeated relative FX still has its usual relative
+meaning; RTO stops reapplying it after the final value. Playback stop or Clear
+Track FX resets the repetition state.</p>
+<h3 id="parameter-transitions-beg-end">Parameter transitions: BEG / END</h3>
+<p>Write the starting absolute FX, <code>BEG</code> and <code>END</code> in <strong>the same FX column</strong>:</p>
+<pre><code class="language-text">DCF 20
+BEG 80
+...
+END E0
+</code></pre>
+<p><code>BEG</code> inherits that column's preceding command and value. Its value controls
+the curve: <code>00</code> decelerates strongly (log-like), <code>80</code> is linear, and <code>FF</code>
+accelerates strongly (exp-like); intermediate values vary the curve continuously.
+<code>END</code> supplies the target, reached on entry to its row. These are quadratic
+easing curves, not literal logarithmic/exponential functions.</p>
+<p>Transitions update every tracker tick, following groove/SPD or the table
+column's speed. They can span many bars, phrases and song rows, in classic
+and simplified views, and work independently in both tables. Notes and
+instrument triggers do not cancel a phrase transition. The destination keeps
+its existing control scale and resolution: for example a cutoff control
+already mapped logarithmically stays logarithmic.</p>
+<p>Use continuous <strong>absolute</strong> controls, such as <code>PAN</code>, <code>TPN</code>, filter cutoff,
+sample speed, envelope times, sends and continuous insert parameters.
+Cumulative relative commands (<code>VOL</code>, <code>VSL</code>, <code>PIT</code>, modulation offsets),
+triggers and discrete selectors cannot be transition destinations; invalid
+destinations or missing endpoints produce a notification. Use VSL for volume
+slides. REP/RTO retain their existing behavior.</p>
+<p>A replacement command in that column interrupts the transition. Jumps,
+backward wraps, table restarts, stop and Clear Track FX cancel it too; END
+is sought only along the natural forward arrangement, not through jumps.
+Starting midway does not reconstruct a previous BEG. An END with known
+eligible command context still applies its target. Editing the target during
+playback rebases from the current value over the remaining rows; removing
+or moving the endpoint cancels the active transition.</p>
 <h3 id="audio-fx-sends">Audio FX sends</h3>
 <table>
 <thead>
@@ -1233,10 +2050,24 @@ their respective boundaries.</p>
 <td><code>AB</code></td>
 <td>Trigger on iteration <code>A</code> of <code>B</code>; for example <code>12</code>, <code>22</code>, <code>14</code>, <code>34</code></td>
 </tr>
+<tr>
+<td><code>NTH</code></td>
+<td><code>XY</code></td>
+<td>Gate cells around the command by Phrase loop count: <code>X</code> controls everything left, <code>Y</code> everything right. In a Table, <code>XX</code> gates columns left of the command.</td>
+</tr>
 </tbody>
 </table>
 <p><code>MOD</code> counters are local to the track and phrase. Invalid combinations, such as <code>A</code> greater than <code>B</code>, do not trigger.</p>
 <p><code>MOD34</code> triggers on the 3rd pass of every 4-pass cycle. <code>MOD1F</code> triggers on the 1st pass of every 16-pass cycle.</p>
+<p><code>NTH</code> Phrase digits follow this map: <code>0</code> is off; <code>1</code> is the first pass only;
+<code>2-F</code> select these cycle rules: <code>2-8</code> every Nth pass, <code>9</code> passes 1&amp;3,
+<code>A</code> passes 1&amp;4, <code>B</code> passes 5–8, <code>C</code> from pass 7 onward. ChooChooTracker extends
+the final values: <code>D</code> is pass 2 only, <code>E</code> is odd passes, and <code>F</code> is even
+passes. For example, <code>NTH20</code> gates the note and earlier FX on every second
+loop, while <code>NTH02</code> gates only later FX.</p>
+<p>In a Table, the full <code>XX</code> byte is an interval: <code>00</code> resets the column counter,
+while <code>01-FF</code> gate columns to the left on every <code>XX+1</code> pass. Counters are local
+to the running Table.</p>
 <h4 id="playback-speed">Playback speed</h4>
 <p>Like NerdSEQ, ChooChooTracker supports an independent playback speed for each track.</p>
 <p><code>SPD</code> reads its value as a signed byte. <code>00</code> is normal speed, positive values make the track faster, and negative values make it slower. The setting remains active until another <code>SPD</code> command changes it.</p>
@@ -1282,6 +2113,17 @@ their respective boundaries.</p>
 <p>Very high multipliers can exceed the resolution of the tracker tick scheduler and have not been hardware-tested.</p>
 <h3 id="modulation-fx">Modulation FX</h3>
 <p>Phrase and table FX can change a modulation slot without editing the instrument:</p>
+<p><code>MRT XX</code> retriggers selected modulation slots from their beginning.
+<code>MKL XX</code> immediately bypasses them, including absolute envelopes: it does
+not send note-off, kill the note or reset other slots. Both commands are
+one-shot and work in phrases and tables, including active Layer children.</p>
+<p>Their value is a bitmask: <code>01</code> = slot 1, <code>02</code> = slot 2, <code>04</code> = slot 3,
+<code>08</code> = slot 4; add bits to combine slots (<code>05</code> = 1+3, <code>0F</code> = all four).
+<code>00</code> selects none; the upper four bits are ignored. MKL lasts until MRT or
+that modulator's next normal trigger (note, phrase or chain, according to
+its mode). Free-running sources stay bypassed across notes until MRT or an
+instrument change. MRT preserves FX offsets and does not change the
+instrument definition; external stick/sequence inputs remain external inputs.</p>
 <table>
 <thead>
 <tr>
@@ -1312,7 +2154,7 @@ their respective boundaries.</p>
 </tr>
 </tbody>
 </table>
-<p>The value is interpreted as a signed <code>8-bit</code> relative change (<code>01</code> adds <code>1</code>, <code>FF</code> subtracts <code>1</code>). Repeated commands accumulate. Effective values are clamped to their valid range.</p>
+<p>For these offset FX, the value is interpreted as a signed <code>8-bit</code> relative change (<code>01</code> adds <code>1</code>, <code>FF</code> subtracts <code>1</code>). Repeated commands accumulate. Effective values are clamped to their valid range.</p>
 <p><code>P5</code> is not exposed as a phrase or table FX. It is available as the <code>M1–M4 Wavetable</code> modulation destination, so one modulator can scan the AYWavetable index of another.</p>
 <table>
 <thead>
@@ -1866,7 +2708,7 @@ their respective boundaries.</p>
 </tr>
 <tr>
 <td>TLT</td>
-<td>Per-track Tilt EQ, <code>00-FF</code>; <code>80</code> is neutral, low values favour bass and high values favour treble. Low values will introduce a soft overdrive.</td>
+<td>Per-track Tilt EQ, <code>00-FF</code>; <code>80</code> is neutral, low values favour bass and high values favour treble.</td>
 </tr>
 <tr>
 <td>M</td>
@@ -1879,6 +2721,9 @@ their respective boundaries.</p>
 </tbody>
 </table>
 <p>The mixer is track-based, not instrument-based. If a track changes instruments, its level, PAN, Tilt and sends remain attached to the track. Instruments also have their own <code>00-FF</code> <strong>Vol</strong> and <strong>Pan</strong> in the top row of the Instrument screen. Instrument PAN is applied first, then track PAN. Both preserve an existing stereo image at centre; they progressively attenuate the opposite side when moved left or right.</p>
+<p>Tilt EQ processes the combined sound of all chord voices and Layer children on a
+track once, before the track's instrument EQ and inserts. This also applies to its
+low-setting overdrive; it is not applied separately to each note.</p>
 <p>On the master row, select <strong>MASTER FX</strong> to open the master effects. <strong>EQ</strong> opens the master three-band EQ; the EQ screen identifies it as <code>FE</code>, the number reserved for the master. It uses the same controls as an instrument EQ, but affects the complete mix. Select <strong>LEVEL</strong> to adjust the overall output volume from <code>001%</code> to <code>100%</code>. This is the same <strong>Mix volume</strong> setting found in Settings &gt; Mixer and is saved for the device, so it is useful on consoles without a physical volume control.</p>
 <p>During playback, the output limiter lowers sustained loud signals and isolated peaks, and removes DC offset. If a dense mix sounds quieter than expected, lower track levels or effect sends. Keep the console's own volume moderate when testing new sounds.</p>
 <h3 id="auto-mix">Auto Mix</h3>
@@ -1908,15 +2753,60 @@ want to tweak the result.</p>
 <li><strong>Filter</strong>: low-pass filter in the delayed signal path.</li>
 </ul>
 <p>The 1st repeat follows the stereo input. Later feedback crosses between the left and right channels.</p>
+<h3 id="diffusing-echoverb">Diffusing Echoverb</h3>
+<p>On the Delay page, select the third <strong>Algorithm: ECHOVERB</strong>. This is an original
+stereo feedback-delay send, not a reverb placed after a delay. The first echo
+retains the source; subsequent circulations can dissolve into a cloud.</p>
+<ul>
+<li><strong>TIME</strong>: echo spacing in tracker ticks, using the existing Delay time.
+  New projects default to 12 ticks, matching Tape's default 1/8 division at
+  the default 6/6 groove (240 ms at 50 Hz). Existing saved times are unchanged.
+  Focusing Time displays common musical values in hex ticks: <code>06=1/16</code>,
+  <code>08=1/8T</code>, <code>0C=1/8</code>, <code>12=1/8.</code>, <code>18=1/4</code>, <code>24=1/4.</code>, <code>30=1/2</code>.
+  These divisions use 24 ticks per quarter note, independently of row groove.</li>
+<li><strong>FEED</strong>: regeneration and tail length, up to <code>95%</code>.</li>
+<li><strong>DIFFUSE</strong>: <code>00-FF</code>, from distinct repeats to increasingly dense stereo
+  echoes. Four allpass stages per channel and an energy-preserving stereo
+  rotation spread the feedback over time and between channels. The first echo
+  retains the input's stereo position; later repeats progressively spread.</li>
+<li><strong>AGE</strong>: <code>00-FF</code>, aggressive resolution loss and saturation <strong>inside the
+  feedback loop</strong>. No extra low-pass: use LP filter separately for darkening.
+  Increasing AGE reduces the feedback's sampling cadence down to 1.2 kHz,
+  lowers its resolution down to a step of 1/8 of a stereo-linked peak
+  envelope, and increases saturation drive. The envelope releases over 50 ms,
+  rather than following individual samples. Abrupt transients refresh the
+  sample hold to avoid losing short hits. This deliberately introduces grain,
+  aliasing and waveform flattening even on quiet repeats.
+  Stereo-linked power tracking provides bounded, smoothed gain compensation:
+  it restores level without blending the unsaturated waveform back in.
+  No added noise or extra low-pass; feedback has a safety ceiling.
+  Existing nonzero AGE and DIFFUSE settings change sound; both at <code>00</code> retain
+  the clean separated delay.</li>
+<li><strong>HP filter / LP filter</strong>: condition the feedback path.</li>
+<li><strong>Return</strong>: fully wet return level; the track send controls how much source
+  enters. <strong>To Reverb</strong> sends the wet echoes to the selected shared reverb.</li>
+</ul>
+<p>DIFFUSE and AGE are independent: use AGE <code>00</code> for a clean cloud, DIFFUSE <code>00</code>
+for separated deteriorating echoes, or increase both for a dusty cloud.
+Dropping the track send to zero leaves the tail running. Parameter changes
+are smoothed; changing algorithms or stopping/resetting playback clears the
+old effect state. High feedback is DC/low-frequency conditioned and bounded,
+but it can still create long, loud tails.</p>
 <h2 id="11-project-screen">11. Project screen</h2>
-<p>The Project screen provides <strong>Load</strong>, <strong>Save</strong>, <strong>New</strong>, <strong>Export</strong>, <strong>Manage</strong>, <strong>Pitch table</strong> and <strong>Scale</strong> commands, along with filename, title and author metadata.</p>
+<p>The Project screen provides <strong>Load</strong>, <strong>Save</strong>, <strong>New</strong>, <strong>Export</strong> and <strong>Manage</strong>,
+along with filename, title and author metadata. Tempo and Sync stay directly
+accessible. <strong>Tuning</strong> and <strong>Sync out</strong>
+and <strong>View</strong> open their respective submenus; <strong>Scale</strong> remains a direct command.</p>
 <h3 id="export-location">Export location</h3>
+<p>WAV master exports, stems and selection bounces support slow project tempos, including 10 BPM; slow tempos must not produce header-only (44-byte) WAV files.</p>
 <p>Exports, stems and bounces are written to a per-project folder inside the app's preexisting samples directory:</p>
 <ul>
 <li><strong>Default</strong>: <code>&lt;app folder&gt;/samples/Exports/&lt;project name&gt;/</code>. While the project is unnamed, the folder is <code>current-project</code>.</li>
 <li>On the web build the default is <code>/user/samples/Exports/&lt;project name&gt;/</code>.</li>
 <li>On Android the samples folder is inside the active workspace (private, picked, or shared).</li>
 </ul>
+<p>MIDI export creates the destination folder automatically, including on the first
+Web export; the browser then downloads the <code>.mid</code> file.</p>
 <p>The <strong>Folder</strong> row on the EXPORT screen shows the active destination:</p>
 <ul>
 <li>Tap <strong>EDIT</strong> to pick a custom folder with the folder browser. The chosen folder is used exactly as selected (no project subfolder is added) and is remembered in settings.</li>
@@ -1925,9 +2815,16 @@ want to tweak the result.</p>
 <p>When a named project is saved under a new name, the default export folder is renamed to match, keeping previously exported files with the project. Renaming does not apply to a custom folder, and the folder is not renamed by autosave. If a folder with the target name already exists, both folders are kept. If the tracker lost track of the folder (for example after a restart), saving a named project renames the existing <code>current-project</code> folder instead. Instruments keep working after a rename: loaded sample paths that point into the renamed folder are updated automatically.</p>
 <p><strong>Load</strong> also accepts <code>.mid</code>/<code>.midi</code> files, imported as a new project: notes are grouped by MIDI channel (one channel per track, up to the track count), quantized to 4 rows per beat, and placed on a single default AY instrument - MIDI program numbers have no chiptune equivalent, so pick real instruments afterward. Only the file's first tempo is used (one global tick rate, no per-section tempo changes). The Export screen's <strong>MIDI</strong> row does the reverse: writes the current arrangement's notes, volume and tempo/groove as a Standard MIDI File (one MIDI track per tracker track); <a href="#midi-out">MIDI Out</a> instruments and other per-row FX beyond volume and the global groove have no MIDI equivalent and are not translated.</p>
 <p><strong>Load</strong> also accepts Dirtywave M8 songs (<code>.m8s</code>, firmware 2.x-4.x), imported as a new project: structure (song rows, chains with transpose, phrases), notes, velocities, instrument numbers, note-offs, tempo and name. Notes keep their real pitch (the M8's <code>C-6</code> is <code>C-4</code> here). Each instrument used is imported under its M8 name: <strong>MACROSYN</strong> becomes Braids (same 47 models; timbre, color, filter, cutoff, resonance and pan carried over, cutoff curve approximate), <strong>SAMPLER</strong> becomes Sample (the <code>.m8s</code> only stores the WAV's path on the M8 card: the file is searched under the <code>.m8s</code> folder, its parents and your sample folder; otherwise the instrument keeps the M8 path and stays silent; +24 semitones of Pitch, as the M8 plays two octaves lower), <strong>FMSYNTH</strong> becomes a Genesis FM (rough approximation), <strong>WAVSYNTH</strong> and <strong>HYPERSYNTH</strong> become aChChid, <strong>MIDI OUT</strong> becomes MIDI Out (channel, bank, program, first 4 CCs). Other types become a default AY instrument. FX and tables are ignored.</p>
-<p>On desktop, the Export screen's <strong>M8S</strong> row does the reverse, in a limited way: tap it and pick an existing <code>.m8s</code> as a <strong>template</strong> (remembered until you quit, <strong>EDIT + OPT</strong> forgets it). Its song, chains, phrases, tempo and title are replaced and everything else is kept, except that Braids instruments are written back as MacroSynth and Sample instruments as Sampler (path <code>/Samples/&lt;file name&gt;</code>: copy the WAV there on the M8 yourself), if the template has an instrument of that type to copy from. FX are not exported, and a song using phrase <code>FF</code> or above cannot be exported (the M8 has 255 phrases). The exported file has not been tested on a real M8 yet. See <a href="m8s-format.md">M8 songs</a> for the details.</p>
+<p>On desktop (including macOS) and Web, the Export screen's <strong>M8S</strong> row does the reverse, in a limited way: tap it and pick an existing <code>.m8s</code> as a <strong>template</strong> (remembered until you quit, <strong>EDIT + OPT</strong> forgets it). Its song, chains, phrases, tempo and title are replaced and everything else is kept, except that Braids instruments are written back as MacroSynth and Sample instruments as Sampler (path <code>/Samples/&lt;file name&gt;</code>: copy the WAV there on the M8 yourself), if the template has an instrument of that type to copy from. FX are not exported, and a song using phrase <code>FF</code> or above cannot be exported (the M8 has 255 phrases). The exported file has not been tested on a real M8 yet. See <a href="m8s-format.md">M8 songs</a> for the details.</p>
+<p>On desktop, Web and Android, the <strong>LSDJ</strong> row likewise requires an existing
+<code>.lsdsng</code> template, remembered for the session and cleared with <strong>EDIT + OPT</strong>.
+The arrangement, notes and tempo are replaced; Game Boy pulse/noise instruments
+are converted and other types become default pulse instruments. The template's
+tables and other unsupported data are kept; volumes, note-offs and FX are not
+exported. The result is limited to the Game Boy's four channels and LSDj's
+128 chains and 255 phrases; it has not been tested in LSDj itself yet.</p>
 <p>On desktop and Android, <strong>Load</strong> also accepts Furnace modules (<code>.fur</code>, tested with the demos of Furnace 0.5 to 0.6.8.3; the newer format 240 layout is read but untested), imported as a new project from the first subsong. At most 8 channels can be kept: by default the channels that have notes, those playing samples first and those of a chip the tracker has instruments for before the others. The notes, volumes (rescaled to <code>00</code>-<code>7F</code>), note-offs, song order (one chain per order and channel, cut into 16-row phrases) and speed pattern (groove 0) are converted, with the effects <code>00xy</code> (ARP), <code>04xy</code> (PVB), <code>08xy</code> (PAN), <code>0Fxx</code> (GGR), <code>ECxx</code> (OFF) and <code>EDxx</code> (DEL). YM2612, YM2151, OPL2/OPL3 (2 and 4 operators) and SID instruments become the matching tracker instruments (SID instruments keep their volume, arpeggio, pulse width, waveform and cutoff macros; the filter mode and resonance macros keep only their first step, and relative or other macros are dropped; the SID effects <code>1E0y</code> to <code>1E5y</code> (attack, decay, sustain, release, ring modulation, sync) become one instrument variant per combination used, and macros follow the song tick rate), and Furnace samples are written as WAV files to <code>&lt;samples folder&gt;/&lt;module name&gt;/</code> and loaded into Sample instruments. AY-3-8910 channels get a default AY instrument; SN76489 instruments become Sega PSG ones with their volume, arpeggio and noise-mode macros; Game Boy channels become Game Boy pulse and noise instruments with their envelope, duty and volume macros (the wave channel plays a pulse); NES channels become Game Boy pulse and noise instruments with their volume, arpeggio and duty macros (the triangle plays a 50% pulse, the DPCM channel gets a default noise instrument, and the noise pitch is approximate); SNES instruments become Sample instruments, from the sample (BRR samples are decoded) or, for waveform instruments, from one looped cycle of the waveform (its envelope, wave synthesizer and echo are not converted); other chips keep their notes with a default square instrument. Macros, wavetables, the other effects and the other chips' patches are dropped, and a message tells how many conversion notes there are.</p>
-<p>On desktop and Android, the Export screen's <strong>FURNACE</strong> row writes the project as a Furnace module (<code>.fur</code>, format 157, readable by Furnace 0.6pre5 and 0.6.8.3), saved in the project folder (the folder the project was last loaded from or saved to) rather than the export folder, with a <code>_001</code> style suffix when the name is taken. The export is lossy because the tracker picks the sound per instrument and Furnace per channel: each track goes to the chip that matches the instruments it plays most (YM2612, YM2151, OPL2, OPL3, SID, otherwise AY-3-8910), with a default patch where an instrument belongs to another engine. Notes, volumes, chain transposition, the groove 0 speeds and the effects ARP, PVB, PAN, OFF and DEL are kept; samples, the other engines (Braids, Plaits...), the other effects and the tables are not. Chains of different lengths are padded with empty rows. On OPL3, a 4-operator patch only sounds on the first channel of a Furnace channel pair, so the tracks that play one are placed on channels 1, 3, 5... and leave the next channel empty.</p>
+<p>On desktop (including macOS), Web and Android, the Export screen's <strong>FURNACE</strong> row writes the project as a Furnace module (<code>.fur</code>, format 157, readable by Furnace 0.6pre5 and 0.6.8.3), saved in the project folder (the folder the project was last loaded from or saved to) rather than the export folder, with a <code>_001</code> style suffix when the name is taken. The export is lossy because the tracker picks the sound per instrument and Furnace per channel: each track goes to the chip that matches the instruments it plays most (YM2612, YM2151, OPL2, OPL3, SID, otherwise AY-3-8910), with a default patch where an instrument belongs to another engine. Notes, volumes, chain transposition, the groove 0 speeds and the effects ARP, PVB, PAN, OFF and DEL are kept; samples, the other engines (Braids, Plaits...), the other effects and the tables are not. Chains of different lengths are padded with empty rows. On OPL3, a 4-operator patch only sounds on the first channel of a Furnace channel pair, so the tracks that play one are placed on channels 1, 3, 5... and leave the next channel empty.</p>
 <p>On desktop, key jazz lets you type the filename, title and author directly on the keyboard instead of using the on-screen virtual keyboard — see <a href="#key-jazz-desktop-only">Key jazz</a>.</p>
 <h3 id="scale-quantize">Scale / Quantize</h3>
 <p>The Scale screen controls the global 12-TET scale engine. The <strong>Mode</strong> row selects between two modes:</p>
@@ -1938,13 +2835,36 @@ want to tweak the result.</p>
 <p>With the cursor resting on <strong>Mode</strong>, the status bar shows a fixed description of the active mode: <code>Quantizes notes on playback</code> for <strong>Quantizer</strong>, <code>Snaps sequencer to scale</code> for <strong>Note Lock</strong>. Toggling the mode swaps the text immediately; any action message replaces it until it expires.</p>
 <p>Both modes share the same root, scale, <strong>Custom</strong> note editing and track checkboxes. Each of the eight track checkboxes decides which tracks the mode applies to. The scale engine is bypassed for non-12-note pitch tables and for Sampler instruments whose <strong>Slice</strong> mode is EQUAL, AUTO or LAZY (their notes select slices chromatically from C-0); MIDI input is not part of this version.</p>
 <ul>
-<li><strong>Linear pitch</strong> selects the pitch-table mode. <strong>Off</strong> is the default and the hardware-validated setting for correct AY, Braids and Plaits octave tracking.</li>
+<li><strong>Tuning</strong> groups <strong>Linear pitch</strong> and <strong>Pitch table</strong>. Linear pitch selects the pitch-table mode. <strong>Off</strong> is the default and the hardware-validated setting for correct AY, Braids and Plaits octave tracking. OPT returns from the pitch-table editor to Tuning, then to Project.</li>
 <li><strong>Sync</strong> selects <strong>Off</strong> (local tempo), <strong>MIDI</strong> (incoming MIDI clock and transport). With MIDI selected, Tempo is read-only and shows the measured incoming tempo. This setting applies to all projects.</li>
-<li><strong>Sync out</strong> selects <strong>Off</strong> or <strong>MIDI</strong>. MIDI sends clock at the current tempo. Select the MIDI output device and optionally enable <strong>Send transport</strong> in Settings &gt; MIDI. Output is suppressed while Sync is MIDI; the saved output preference is retained.</li>
+<li><strong>Sync out</strong> groups <strong>MIDI clock</strong> and <strong>MIDI transport</strong>. Clock follows the current tempo; transport sends start/stop. These are the same preferences as Settings &gt; MIDI. Select the MIDI output device there. Output is suppressed while Sync is MIDI; the saved output preferences are retained.</li>
 <li><strong>Tempo</strong> sets the project tempo in whole BPM (<code>3-500</code>). Internally the tracker still stores its tick rate in Hz (<code>tick rate = BPM x 0.4</code>), so existing projects load and save unchanged; a project with a fractional tempo displays it rounded and snaps to a whole BPM on the first tempo edit. Coarse adjustment steps by 5 BPM, fine adjustment by 1 BPM; clearing resets to the default 125 BPM.</li>
+<li><strong>[Tap]</strong> beside Tempo sets the tempo from repeated <strong>EDIT</strong> presses or touchscreen taps. The first tap starts a measurement; subsequent taps average up to four intervals. Gaps outside 120 ms to 4 seconds start a new measurement (15–500 BPM). Tap is disabled while following MIDI clock and updates the shared tempo when using Link.</li>
 <li>ChooChooTracker saves projects as <code>.cct</code>. This format is not compatible with ChipNomad.</li>
 </ul>
 <p>Use <strong>Save</strong> before changing instrument types or loading another project.</p>
+<h3 id="view-window">View window</h3>
+<p>The <strong>View</strong> row opens the view window, which controls how the Song screen is
+interpreted:</p>
+<ul>
+<li><strong>Mode</strong> is the active editor: <strong>Classic</strong> (Song → Chain → Phrase) or
+  <strong>Simplified</strong> (Song rows show patterns of 1–16 bars). Switching between
+  these editors does not convert or renumber a canonical project. Older projects
+  stored in the legacy Simplified format are converted to Classic backing.</li>
+<li><strong>Default mode</strong> is the view new projects start in (a global setting,
+  remembered in <code>settings.txt</code>).</li>
+<li><strong>Default length</strong> (visible in Simplified mode) is the length of newly
+  created patterns and the length restored when clearing the Length field
+  on the Phrase screen header.</li>
+<li>In both modes, tapping an empty Song cell recalls the last used ID;
+  double-tapping an occupied cell selects the first free ID after it,
+  without track banks or wrapping. In Simplified, a newly assigned pristine
+  pattern gets the default length immediately. Existing or shared patterns
+  retain their contents and length.</li>
+<li><strong>Playhead</strong> (visible in Simplified mode) chooses between looping the bar
+  the cursor views and playing the whole pattern. In <strong>PAT</strong>, playback starts
+  at the viewed bar, then continues through and loops the full pattern.</li>
+</ul>
 <h2 id="12-settings">12. Settings</h2>
 <ul>
 <li><strong>Audio</strong> offers a <strong>Sample rate</strong> of <code>32 kHz</code>, <code>44.1 kHz</code> or <code>48 kHz</code> (default), an adjustable <strong>Buffer size</strong> (32 to 2048 frames), <strong>Audio Output</strong>, and a master <strong>Audio Input</strong> switch. On <strong>Audio Output</strong>, hold EDIT and press Left or Right to switch to the next usable output; EDIT alone leaves it unchanged. <code>Default</code> follows the system's audio routing; named outputs let you choose a connected interface, such as a USB sound card or HDMI. Unavailable outputs are skipped, and the working selection is saved. If no other output works, the previous output is restored and <code>No other output</code> appears briefly. If that output has also become unavailable, the app tries <code>Default</code>. At startup, an unavailable saved interface also falls back to <code>Default</code>. Changing the sample rate stops playback and sample preview while the sound engines and any enabled audio input reopen at the new rate. If a device rejects the new rate, the previous setting remains active. Choose <code>44.1 kHz</code> when the sound card runs at 44.1 kHz, so that the system does not resample the output. A larger buffer gives the audio engine more time but increases latency (2048 frames is about 43 ms at 48 kHz); 32 kHz reduces processing work and limits the highest reproduced frequency to 16 kHz. The CPU load readout shows audio rendering cost.</li>
@@ -1953,19 +2873,22 @@ want to tweak the result.</p>
 <li><strong>MIDI</strong> opens the <a href="#14-midi">MIDI</a> submenu: device selection and the MIDI In channel-to-instrument mapping.</li>
 <li><strong>Synths</strong> contains <strong>AY Quality</strong>, <strong>Sample dithering</strong>, and global <strong>Braids BITS / DRFT / SIGN</strong> settings.</li>
 <li><strong>Mixer</strong> contains <strong>Mix volume</strong> and the per-project <code>250-4000 Hz</code> <strong>Tilt pivot</strong> (default <code>1 kHz</code>) used by all Mixer Tilt controls.</li>
-<li><strong>Graphics</strong> contains <strong>Edit color theme</strong>, <strong>Load font</strong>, <strong>Persistent waveform</strong>, <strong>Track visuals</strong>, <strong>Waveform FPS</strong>, <strong>Boot screen</strong>, <strong>Cursor</strong>, battery information, and the playback counter settings. <strong>Cursor</strong> draws the cursor as a <strong>Line</strong> under the field (the default) or as corner <strong>Brackets</strong> around it; the original RG35XX build always uses the line. In the color theme, <strong>Text Labels</strong> colors the names of settings, a little dimmer than their values; <strong>Named Values</strong> colors values that are words (Off, Classic, LFO) rather than numbers; and <strong>Value Bars</strong> colors the bars that show where a value sits in its range. Themes saved before these existed get Text Default dimmed towards the background for labels, Text Default for names and the cursor color for bars. <strong>Waveform FPS</strong> sets the refresh rate of the instrument scope and mixer visualizers from <code>01</code> to <code>60</code>. Track visuals selects <strong>Detailed</strong> (the synth waveform and its overlays) or <strong>Audio waveform</strong> (the actual summed output of that track) independently for every track; audio waveform clears any prior ADSR overlay immediately when playback starts. ChipNomad fonts and themes should work.</li>
+<li><strong>Graphics</strong> contains <strong>Edit color theme</strong>, <strong>Load font</strong>, <strong>Persistent waveform</strong>, <strong>Track visuals</strong>, <strong>Waveform FPS</strong>, <strong>Boot screen</strong>, <strong>Cursor</strong>, battery information, and the playback counter settings. The theme and font browsers reopen on the last loaded file for quick comparison; this position is session-local. <strong>Cursor</strong> draws the cursor as a <strong>Line</strong> under the field (the default) or as corner <strong>Brackets</strong> around it; the original RG35XX build always uses the line. In the color theme, <strong>Text Labels</strong> colors the names of settings, a little dimmer than their values; <strong>Named Values</strong> colors values that are words (Off, Classic, LFO) rather than numbers; and <strong>Value Bars</strong> colors the bars that show where a value sits in its range. Themes saved before these existed get Text Default dimmed towards the background for labels, Text Default for names and the cursor color for bars. <strong>Waveform FPS</strong> sets the refresh rate of the instrument scope and mixer visualizers from <code>01</code> to <code>60</code>. Track visuals selects <strong>Detailed</strong> (the synth waveform and its overlays) or <strong>Audio waveform</strong> (the actual summed output of that track) independently for every track; audio waveform clears any prior ADSR overlay immediately when playback starts. ChipNomad fonts and themes should work.</li>
 <li><strong>Key mapping</strong> customises the controls.</li>
 <li><strong>Support report</strong> writes a small diagnostic text file with the app version, platform, audio settings and CPU load, playback/overflow state, and a compact project summary. It does not include sample data or project title/author text. On Android and Web it opens the normal export/download flow; desktop and handheld builds save <code>support-report.txt</code> in the app's writable folder.</li>
 <li><strong>Quit ChooChooTracker</strong> exits cleanly.</li>
 </ul>
+<p>Animated backgrounds blend the theme's <strong>Background</strong> and <strong>Value Bars</strong> colors. <strong>Intensity</strong> controls how strongly the accent appears; at zero, the background stays solid. Change <strong>Value Bars</strong> in <strong>Edit color theme</strong> to choose the accent. Animated backgrounds keep moving across the whole screen while you browse lane FX in Phrase or Table. The Mixer CPU reading stays visible as the background moves.</p>
+<p>For a personal background, choose <strong>Load BMP</strong> in the Background settings. On Android, put the <code>.bmp</code> file in your working folder (including a folder selected with the system picker), then select it in the tracker. The saved selection is loaded again when the app starts; keep the file in place and retain access to the working folder. <strong>Missing</strong> indicates that the selected BMP could not be opened or decoded.</p>
 <p>Battery information appears at the top right when the device reports a battery. <strong>Battery info</strong> selects <strong>Percent</strong>, estimated remaining <strong>Time</strong>, or <strong>Off</strong> (the default). Time starts with a rough estimate based on the charge percentage, then adjusts as soon as an observed one-minute reading shows a drop. Later readings smooth the estimate over the last ten minutes. It shows <code>CHARGE</code> or <code>FULL</code> while connected to power.</p>
 <p>The playback counter sits below it, above the track list. <strong>Playback counter</strong> selects <strong>Bars</strong> (<code>000:0</code> at the start, then bar count and quarters <code>1</code> to <code>4</code>), <strong>Time</strong> (<code>00:00</code>), or <strong>Off</strong> to hide it. <strong>Rows per bar</strong> defaults to <code>16</code> and <strong>Ticks per row</strong> to <code>6</code>, so a bar is 96 elapsed playback ticks regardless of the project's groove. Both values can be changed in Graphics. The count continues across song loops, keeps its last value after stopping, and resets when playback starts again. Time uses the audio clock, including changes in tempo.</p>
 <h2 id="13-performance-and-troubleshooting">13. Performance and troubleshooting</h2>
 <h3 id="cpu">CPU</h3>
 <p>CPU cost depends on the active engines and effects. Plaits physical models and Clouds Reverb are heavier than basic AY voices. Check performance on the target console, especially with 8 Plaits voices and both sends active. A CPU reading near <code>100%</code> can cause crackles or missed audio deadlines.</p>
 <p>For Aggro instruments, set Resonance to zero when you do not need a resonant peak: this reduces processing work while keeping the filter's saturation.</p>
+<p>For Sampler instruments, disable the filter when you do not need it. With <strong>SPD ALGO</strong> set to <strong>Granular</strong>, keeping <strong>Speed</strong> at <code>100%</code> avoids granular time-stretching when you do not need to change the sample's duration.</p>
 <p>The CPU display is a smoothed measure of audio rendering time. It does not measure delays before the audio callback runs or in the device's audio output, so crackles can occur even with a low reading.</p>
-<p>On Android, audio continues when you switch to another app. Android can still stop the process during a long background session or when conserving battery. Audio output prefers AAudio to avoid intermittent crackling observed with OpenSL ES on the Pixel 7a. This buffered output prioritises stable playback and can add some response latency. The tracker canvas keeps its full 4:3 layout on square and other unusual screen ratios; unused space is shown as borders rather than cropping columns. If crackling persists, report the song, phone model, Android version and whether you are using the speaker, headphones or Bluetooth.</p>
+<p>On Android, audio and song playback continue when you switch to another app or lock the screen; the project and settings are still autosaved on backgrounding. Reopening the app from its launcher icon resumes the existing session rather than starting another audio engine. Android can still stop the process during a long background session or when conserving battery. Audio output prefers AAudio to avoid intermittent crackling observed with OpenSL ES on the Pixel 7a. This buffered output prioritises stable playback and can add some response latency. The tracker canvas keeps its full 4:3 layout on square and other unusual screen ratios; unused space is shown as borders rather than cropping columns. If crackling persists, report the song, phone model, Android version and whether you are using the speaker, headphones or Bluetooth.</p>
 <p>If you run into pops, crashes or slowdowns, use <strong>Settings &gt; Support report</strong> and attach the generated <code>support-report.txt</code> to the bug report. If a specific song triggers the problem, attach that <code>.cct</code> too.</p>
 <h3 id="no-sound">No sound</h3>
 <p>Check the instrument number, track mute or solo state, track LVL, application Mix volume and instrument envelope. For samples, check that the original WAV still exists at its saved path. On ArkOS, press <strong>MENU + L3</strong> to toggle the operating system mute. If that does not help, restart the hardware and reconnect your audio interface.</p>
@@ -1974,14 +2897,23 @@ want to tweak the result.</p>
 <h2 id="14-midi">14. MIDI</h2>
 <p>Desktop and PortMaster. Settings &gt; <strong>MIDI</strong> opens this submenu: <strong>MIDI In</strong> / <strong>MIDI Out</strong> pick a connected device, cycling through detected ports with <code>OFF</code> at either end; both directions need a device selected. The device selection is per session: it is not saved to settings.txt, since a port's position in the list can change across reboots or when devices are plugged in a different order. The app's <strong>PLAY</strong> control remains available from this screen and starts the song. On PortMaster, connect a USB MIDI device before launching; it must be exposed by the handheld's OS through ALSA.</p>
 <ul>
-<li><strong>Sound preview from a MIDI keyboard</strong>: with a MIDI In device selected, playing notes on the connected keyboard auditions an instrument on any screen, the same as the on-screen <strong>EDIT + PLAY</strong> shortcut on the <a href="#5-instruments">Instrument</a> screen. This is preview only - it does not enter notes into the song.</li>
+<li><strong>Launchpad Mini MK3 Support</strong>: off by default and saved in settings. On PortMaster/NextUI, enable it to control Song/Scenes with a Launchpad Mini MK3 on its dedicated MIDI 2 port. Grid pads queue chains or stops, scene buttons queue the row, and a second press makes the launch urgent; the top arrow buttons navigate. LEDs indicate populated, queued, urgent and playing cells. Other platforms do not currently support this controller.</li>
+<li><strong>Playing from a MIDI keyboard</strong>: with a MIDI In device selected, incoming notes play on any screen and during playback. External notes take priority over internal phrase notes while held, without stopping or moving the sequencer; phrase notes resume on subsequent steps after release. Note Off follows the original track even if you select another track while holding the key, and triggers the instrument's ADSR release with REC off too. Without REC, playing does not modify phrases, start song transport, or advance the playback counter.</li>
+<li><strong>Auto channel</strong>: <code>01</code>-<code>16</code>, or <code>OFF</code>; defaults to <code>16</code>. This channel remembers the instrument associated with your navigation: the selected instrument in Instrument, Modulation and instrument effect/edit screens; the last known phrase instrument at the cursor when stopped or on the playing track during playback; the instrument associated with a Table or track Insert FX; and the highlighted Instrument Pool entry. Screens without an instrument context, such as Mixer, keep that memory. An empty/unresolved context does not replace the last valid instrument. New notes follow the current context even when stopped. Phrase and track Insert FX contexts keep the selected track. Instrument-related contexts use the instrument's unique track in the song arrangement (including Layer references); if unassigned or used on multiple tracks, they use the selected track. The selected UI track is not changed. Auto works with REC off too and overrides that channel's instrument mapping. Other channels keep their instrument mappings and always use the selected track. Overlapping notes on a track use last-note priority; releasing the current note resumes the previous held note.</li>
+<li><strong>Browser audition with Auto</strong>: while the sequencer is stopped, Auto Channel notes audition the highlighted WAV sample, SCWF/wavetable, native/FM preset, or SoundFont/SFZ/EXS preset in its picker without selecting or replacing the project's instrument. MIDI pitch, velocity and Note Off apply to the temporary sound. Banks prepare asynchronously; releasing the key before preparation finishes cancels the pending note. Moving to another item, leaving the picker or starting playback stops the preview. Folders do not sound. REC never writes browser audition into phrases; other MIDI channels keep their normal routing. During playback, stop the sequencer before auditioning a browser candidate.</li>
+<li><strong>Live response</strong>: desktop and PortMaster poll an open MIDI input approximately every <strong>2 ms</strong> between redraws, without increasing graphics FPS. Incoming notes and releases are applied at the next audio block, without waiting for the next tracker tick. Sequencer steps, MIDI clock and recorded <code>DEL</code> keep their existing tick timing. Driver scheduling, audio output buffers and a nonzero Link Receive Compensation still add latency; this is not a guaranteed 2 ms end-to-end response.</li>
 <li><strong>Channel mapping</strong>: opens a list of the 16 MIDI channels; assign each one an instrument (<code>OFF</code> by default) so notes received on that channel preview that instrument regardless of which one is selected on the Instrument screen - e.g. channel <code>01</code> -&gt; instrument <code>05</code>. A channel left <code>OFF</code> falls back to the currently selected instrument, the original behavior. This mapping is saved to settings.txt.</li>
-<li><strong>MIDI CC mapping</strong>: maps an incoming controller to an instrument parameter, including its <strong>Volume</strong>, or to global controls. Global rows show <code>TRK 1</code>-<code>TRK 8</code> instead of an instrument and provide track <strong>Mute</strong>, <strong>Solo</strong>, <strong>Volume</strong>, <strong>Reverb send</strong>, and <strong>Delay send</strong>; <strong>Song play/stop</strong> has no target. A new mapping ignores the CC that learned/configured it and takes effect on the next physical movement, so setting up mappings during playback cannot reset a patch to zero. Mute and solo use <code>0-63</code> = off, <code>64-127</code> = on.</li>
-<li><strong>Driving an external MIDI device</strong>: give a track the <a href="#midi-out">MIDI Out</a> instrument type and set its Channel; triggering notes on that track sends real MIDI to the selected MIDI Out device instead of making sound in ChooChooTracker.</li>
-<li><strong>Send clock / Send transport</strong>: in Settings &gt; MIDI, select a <strong>MIDI Out</strong> device and enable either switch as needed. Both default to OFF and are remembered for this device. <strong>Send clock</strong> sends 24 pulses per quarter note during sequencer playback, following the internal tempo or the Ableton Link session. <strong>Send transport</strong> sends <strong>Start</strong> when playback begins and <strong>Stop</strong> when it ends; note and row previews do not start external gear. Each playback starts the receiver from its beginning; Continue and song-position pointers are not sent. Both outputs are suppressed while <strong>Sync</strong> is <strong>MIDI</strong> to prevent feedback; the switches retain their settings. Enable external MIDI sync on the receiving device.</li>
-<li><strong>MIDI delay</strong>: delay the outgoing notes, controllers, clock and transport together by <code>0–200 ms</code> to align an external synth with ChooChooTracker's audio output. Start at <code>0 ms</code>, then increase it if the external synth sounds early. Compare short attacks recorded together and fine-tune in <code>1 ms</code> steps; larger edits move by <code>10 ms</code>. The setting is saved. Switching between the console jack and a USB audio interface may require a different value.</li>
-<li><strong>MIDI clock sync</strong>: with a MIDI In device selected, set the Project screen's <strong>Sync</strong> to <strong>MIDI</strong> to follow an external sequencer. The tracker measures tempo from the incoming clock (24 pulses per quarter note) and shows it on the greyed-out <strong>Tempo</strong> row; <strong>Start</strong>, <strong>Continue</strong> and <strong>Stop</strong> messages control playback. The clock source is remembered in settings.txt.</li>
+<li><strong>MIDI recording</strong> uses the existing <strong>MOTION RECORD</strong> control alongside stick automation. At rest, in the Phrase screen, Auto Channel Note On writes the note, instrument and velocity at the cursor and advances one row, staying on row <code>F</code> at the end. Dedicated channels remain play-only at rest. If REC receives another channel, a message shows its actual number and the configured Auto Channel: match these to enable step entry. During sequencer playback, REC records incoming Note On events from any channel into the selected destination track's playing phrase, even on another screen.</li>
+<li><strong>MIDI record</strong> selects <code>QUANTIZED</code> (default) or <code>FREE</code>. Quantized writes to the step current at the note's arrival, never the next step. Free uses that same step and adds <code>DEL</code> for the preceding audio tick, not the nearest or following tick. Tick <code>0</code> needs no <code>DEL</code>. Timestamped input is matched against actual playback ticks, including groove and track-speed changes. Both settings are saved.</li>
 </ul>
+<p>Only one note is stored per phrase step: the last recorded note replaces the previous note, instrument and volume. While a recorded note is held during playback, existing notes on the intervening played rows are cleared; their unrelated FX remain. Releasing the last held MIDI key records <code>NOTE OFF</code> while REC and playback are active, using the same Quantized/Free timing. A note on the trigger step takes priority over <code>NOTE OFF</code> on that same step; on a later covered step, the release replaces the old note. Releasing a key while another remains held resumes that note without inserting OFF. Stopping playback or releasing REC closes the held span without writing OFF. An intervening edit causes the pending erase to be skipped with a warning to protect newer changes. Recording replaces/removes an existing <code>DEL</code>, but preserves unrelated FX. If Free needs <code>DEL</code> and all three FX slots are occupied, the event is not written and an error is shown; the original row stays intact. Notes are never spilled onto neighboring tracks. Shared phrases change at every occurrence. Recorded MIDI notes support undo/redo; save the project normally to retain them.
+- <strong>MIDI CC mapping</strong>: 64 mapping rows are available per project; each row shows <strong>ON</strong>, <strong>CH</strong>, <strong>CC</strong>, and <strong>DESTINATION</strong>. Press <strong>EDIT</strong> on <strong>CC</strong> to learn a controller. On <strong>DESTINATION</strong>, press <strong>EDIT</strong> to open the category popup: choose <strong>Song</strong>, a track, or a named instrument on the left, then its parameter on the right. The next unassigned row reopens on the last selected destination, so consecutive CCs can be mapped without repeatedly navigating to the same instrument. This choice is session-local. It selects the target and parameter together, for example <code>Track 2: Mute</code> or <code>03 Bass: Cutoff</code>. <strong>EDIT + Left/Right</strong> cycles through the same choices without opening the popup. Choose <strong>Unassigned</strong> to clear a destination. Disabled rows retain their destination label. <strong>PLAY</strong> starts or stops the song from this screen.</p>
+<p>Use momentary buttons for <strong>Song play/stop</strong>, <strong>Mute</strong>, and <strong>Solo</strong>. Each press toggles playback or the selected track's mute/solo state; releasing the button leaves that state unchanged. Each transition from <code>0-63</code> to <code>64-127</code> counts as a press. A new mapping ignores the CC that learned/configured it and takes effect on the next physical movement, so setting up mappings during playback cannot reset a patch to zero.</p>
+<p>During playback, hold <strong>MOTION RECORD</strong> to record incoming mapped CC changes as FX in each playing phrase using the mapped instrument, or in the mapped track for reverb and delay sends. The same three-slot and overflow rules as stick motion apply; repeated unchanged values are not written again. If a row is full, free an FX slot and send the CC value again to retry. CC changes continue to update the mapped project parameter. Only destinations with a corresponding absolute FX can be recorded: instrument and track volume, AY controls without absolute FX, and song/mute/solo controls cannot be captured. An unsupported continuous destination shows a message while recording. Some FX have coarser or narrower ranges than their instrument controls (for example aChChid decay); playback uses the nearest available FX value. <strong>MOTION ERASE</strong> removes matching mapped FX, including manually entered ones.
+- <strong>Driving an external MIDI device</strong>: give a track the <a href="#midi-out">MIDI Out</a> instrument type and set its Channel; triggering notes on that track sends real MIDI to the selected MIDI Out device instead of making sound in ChooChooTracker.
+- <strong>Send clock / Send transport</strong>: in Settings &gt; MIDI, select a <strong>MIDI Out</strong> device and enable either switch as needed. Both default to OFF and are remembered for this device. <strong>Send clock</strong> sends 24 pulses per quarter note during sequencer playback, following the internal tempo. <strong>Send transport</strong> sends <strong>Start</strong> when playback begins and <strong>Stop</strong> when it ends; note and row previews do not start external gear. Each playback starts the receiver from its beginning; Continue and song-position pointers are not sent. Both outputs are suppressed while <strong>Sync</strong> is <strong>MIDI</strong> to prevent feedback; the switches retain their settings. Enable external MIDI sync on the receiving device.
+- <strong>MIDI delay</strong>: delay the outgoing notes, controllers, clock and transport together by <code>0–200 ms</code> to align an external synth with ChooChooTracker's audio output. Start at <code>0 ms</code>, then increase it if the external synth sounds early. Compare short attacks recorded together and fine-tune in <code>1 ms</code> steps; larger edits move by <code>10 ms</code>. The setting is saved. Switching between the console jack and a USB audio interface may require a different value.
+- <strong>MIDI clock sync</strong>: with a MIDI In device selected, set the Project screen's <strong>Sync</strong> to <strong>MIDI</strong> to follow an external sequencer. The tracker measures tempo from the incoming clock (24 pulses per quarter note) and shows it on the greyed-out <strong>Tempo</strong> row; <strong>Start</strong>, <strong>Continue</strong> and <strong>Stop</strong> messages control playback. The clock source is remembered in settings.txt.</p>
 <h2 id="15-credits-and-licensing">15. Credits and licensing</h2>
 <p>ChooChooTracker is a fork of ChipNomad and retains its MIT licensing approach. Braids, Plaits, Plaits-Alt, Clouds DSP, Warps-derived MME DSP and stmlib code are derived from Mutable Instruments' open-source releases under their applicable MIT notices. Plaits-Alt is sourced from the lylepmills/eurorack Plaits Lab fork; its retained source notices apply. The aChChid engine uses Open303 by Robin Schmidt, copyright 2009, under the MIT License. MonkSynth uses JonET’s native DSP under the MIT License; see <code>LICENSE.monksynth.txt</code>. Bogie and Sintered are original native implementations. MIDI I/O uses RtMidi by Gary P. Scavone, under its MIT-style license. See the packaged license files for exact attribution.</p>
 <h2 id="track-insert-effects">Track insert effects</h2>
@@ -2056,11 +2988,38 @@ the current screen.</p>
 <td>Crush, Rate, Fold, Distort, Saturate, Tone, Mix, Input</td>
 </tr>
 <tr>
+<td>Beads</td>
+<td>Time, Size, Density, Pitch, Scatter, Feedback, Shape / Freeze, Mix</td>
+</tr>
+<tr>
 <td>FORMANT</td>
 <td>Mode, Vowel, First formant, Second formant, Resonance, Mix</td>
 </tr>
+<tr>
+<td>Clouds Reverb</td>
+<td>Time, Damping, LP, HP, Mix, Duck Src</td>
+</tr>
+<tr>
+<td>Beads Reverb</td>
+<td>Time, Tone, HP, Mix, Duck Src</td>
+</tr>
+<tr>
+<td>Ping-Pong Delay</td>
+<td>Ticks, Feedback, LP, Mix, Duck Src</td>
+</tr>
+<tr>
+<td>Tape Echo</td>
+<td>Time, Heads, Feedback, Tone, Flutter, Spring, Mix, Duck Src</td>
+</tr>
+<tr>
+<td>Diffusing Echoverb</td>
+<td>Ticks, Feedback, Diffuse, Age, HP, LP, Mix, Duck Src</td>
+</tr>
 </tbody>
 </table>
+<p>The insert names deliberately include “Reverb”: <strong>Clouds Reverb</strong> and
+<strong>Beads Reverb</strong> are reverb-only effects, distinct from the granular Clouds and
+Beads effects.</p>
 <p>Continuous controls use 00–FF, except FORMANT VOW (00–7F). Bipolar
 controls have an exact neutral at 80. Distortion modes are 00 Density, 01 Drive,
 02 Spiral, 03 Mojo, 04 Dyno. Compressor ratios 00–07 are 1.5, 2, 3, 4, 6, 8, 16,
@@ -2069,6 +3028,10 @@ controls have an exact neutral at 80. Distortion modes are 00 Density, 01 Drive,
 low-pass, above is high-pass. A track source is taken after its volume, pan and
 Tilt EQ but before its inserts; a muted or absent source supplies silence. Either
 slot can contain any module; repeated modules are independent.
+Beads Pitch spans -24 to +24 semitones. The closest byte value to each whole
+semitone is tuned exactly (for example <code>40</code> = -12, <code>80</code> = 0 and <code>C0</code> = +12);
+the values between them retain fine detuning. Existing projects and automation
+using those anchor bytes may sound slightly different.
 Stereo Width shapes the sides without moving the centre. Width <code>00</code> folds the
 signal to mono, <code>80</code> leaves its existing width unchanged and <code>FF</code> reaches 200%.
 Space adds width to mono sounds; its generated bass stays centred. New Stereo
@@ -2095,13 +3058,28 @@ reach about 8x drive at <code>7F</code> and 32x at <code>FF</code>; Crush reache
 Rate reduces the sample rate from 1x through 16x at <code>7F</code> to 128x at <code>FF</code>, and
 can be used independently of Crush's bit reduction. Input adds up to 12 dB at
 <code>7F</code> and 36 dB at <code>FF</code>. Tone is a post-effect low-pass filter, bypassed at
-<code>FF</code>. A shared stereo auto-level stage smooths level changes and limits its
-correction to -36/+18 dB; very quiet or strongly cancelled signals can still
+<code>FF</code>. A shared stereo auto-level stage smooths level changes, including when
+notes emerge from silence, and limits its correction to -36/+18 dB. Gain
+reduction uses a short continuous transition rather than an instantaneous
+threshold jump; very quiet or strongly cancelled signals can still
 change in perceived loudness. Existing projects retain their Destruction bytes
 without conversion. Its old parameters are reinterpreted, so an old project
 can sound different or dry until Mix and the stages are edited.
 Saturation and distortion include output level or mix controls for balancing them
 against the unprocessed signal.</p>
+<p>The five spatial inserts are separate effects from the existing global reverb
+and delay sends; they can be used together or repeated in either serial slot.
+Each track and slot has its own effect instance and history.
+Ping-Pong and Diffusing Echoverb use tracker ticks for delay time. Tape Echo's
+Time selects 6, 8, 12, 18, 24, 36 or 48 ticks, and Heads selects one, two or all
+three repeats. Each Mix blends its wet result with the original signal.
+<strong>Duck Src</strong> defaults to <strong>OFF</strong>; choose track 1–8 to make that track's
+pre-insert signal duck only the insert's wet output. The shared curve has a
+5 ms attack and 100 ms release; stereo detection uses the louder channel.
+A silent or unavailable source releases the ducking;
+the dry signal and delay feedback remain unchanged. The same modules and
+controls are available in the two master insert slots. Existing global sends,
+returns and their routing are unchanged.</p>
 <p>Track level and tilt EQ precede the inserts, so both affect the signal entering
 compression and distortion. All voices/chord notes on the track feed one insert
 chain. Both reverb and delay sends receive its output. Shared effects, returns,
@@ -2237,7 +3215,8 @@ respectively. The additions cover linked/periodic Sega noise, GB pitch sweeps,
 short percussion, metallic noise, drones and rises. These are original programs,
 not extracted game sounds.
 The page offers native mode/duty/width, envelope/sweep/noise controls as
-applicable, plus a software amplitude ADSR. These save in version-6 native files.
+applicable, plus a software amplitude ADSR. Retriggers and cuts are smoothed
+over 2 ms; the initial chip attack is unchanged. These save in version-6 native files.
 Automated ARM64 performance/audio checks pass within the reported workload
 limits; human listening remains pending.</p>
 <h3 id="dx7-fm-development">DX7 FM (development)</h3>
@@ -2730,7 +3709,7 @@ after changing your library files.</p>
 <p>See <a href="soundbanks/README.md#format-coverage">format coverage and limits</a> for
 supported sampler behavior and sample formats.</p>
 <h2 id="personal-build-additions">Personal build additions</h2>
-<p>See <a href="personal-controls.md">personal controls</a> for SQ80/ESQ, Lucky and browser-specific controls. Existing personal songs retain SQ80 = 28, MONK = 29 and SoundFont = 30. This build excludes Ableton Link and its dependencies.</p>
+<p>See <a href="personal-controls.md">personal controls</a> for SQ80/ESQ, Lucky and browser-specific controls. Upstream instrument IDs are retained; SQ80 is appended as type 34. Old personal songs and presets must be migrated before loading. This build excludes Ableton Link and its dependencies.</p>
 <h3 id="private-library-compatibility">Private library compatibility</h3>
 <p>An optional <code>.choochoo-renamed-banks</code> receipt maps exact old bank paths to new paths after library housekeeping, so saved songs can resolve renamed files without duplicate browser entries.</p>
 <p>The loader accepts SF2/SF3, SFZ, legacy EXS24 and their supported WAV, AIFF and

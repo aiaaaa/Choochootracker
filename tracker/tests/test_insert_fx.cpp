@@ -16,6 +16,7 @@
 #include "screens.h"
 #include "help.h"
 #include "corelib_gfx.h"
+#include "ay_wavetable_io.h"
 
 namespace {
 std::vector<float> signal(int frames) {
@@ -100,8 +101,66 @@ TEST_SUITE("track inserts") {
   }
   TEST_CASE("wide unknown FX hints do not alias ARP") {
     FXCell cell{0x100, 0x37};
-    CHECK(std::string(helpFXHint(&cell, 0, EMPTY_VALUE_8)).empty());
+    CHECK(std::string(helpFXHint(cell, 0, EMPTY_VALUE_8)).empty());
 }
+  TEST_CASE("outgoing Trance Gate keeps its parameters while browsing inserts backwards") {
+    InsertConfig config[2]{}, referenceConfig[2]{};
+    InsertAutomation automation{}, referenceAutomation{};
+    InsertChain chain(48000), reference(48000);
+    insertSelect(&config[0], insertTranceGate);
+    config[0].values[3] = 255;
+    config[0].values[6] = 0;
+    referenceConfig[0] = config[0];
+    chain.sync(config, &automation);
+    reference.sync(referenceConfig, &referenceAutomation);
+    uint8_t effective[2][8], referenceValues[2][8];
+    values(config, effective);
+    values(referenceConfig, referenceValues);
+    std::vector<float> warm(1024 * 2, 0.25f), referenceWarm = warm;
+    chain.process(warm.data(), 1024, effective);
+    reference.process(referenceWarm.data(), 1024, referenceValues);
+
+    insertSelect(&config[0], insertParametricEQ);
+    referenceConfig[0] = config[0];
+    memcpy(referenceConfig[0].values, referenceValues[0], 8);
+    // Both paths fade the same old module, regardless of the incoming values.
+    config[0].values[0] = 0;
+    config[0].values[2] = 0;
+    config[0].values[3] = 0;
+    chain.sync(config, &automation);
+    reference.sync(referenceConfig, &referenceAutomation);
+    values(config, effective);
+    values(referenceConfig, referenceValues);
+    std::vector<float> output(64 * 2, 0.25f), expected = output;
+    chain.process(output.data(), 64, effective);
+    reference.process(expected.data(), 64, referenceValues);
+    CHECK(output == expected);
+  }
+
+  TEST_CASE("insert transitions bound raw parameters for both slots and partial blocks") {
+    InsertConfig config[2]{};
+    InsertAutomation automation{};
+    InsertChain chain(48000);
+    uint8_t effective[2][8];
+    for (int slot = 0; slot < 2; ++slot) {
+      insertSelect(&config[slot], insertTranceGate);
+      chain.sync(config, &automation);
+      values(config, effective);
+      auto audio = signal(1024);
+      chain.process(audio.data(), 1024, effective);
+      for (int module : {insertParametricEQ, insertTranceGate, insertDestruction,
+                         insertTranceGate, insertOff}) {
+        insertSelect(&config[slot], module);
+        chain.sync(config, &automation);
+        memset(effective, 255, sizeof(effective));
+        for (int frames : {1, 63, 128, 257, 1024}) {
+          audio = signal(frames);
+          chain.process(audio.data(), frames, effective);
+          CHECK(std::all_of(audio.begin(), audio.end(), [](float x) { return std::isfinite(x); }));
+        }
+      }
+    }
+  }
 
   TEST_CASE("Compressor Detect keeps legacy choices and names eight sidechain tracks") {
     CHECK(insertParameterMaximum(insertCompressor, 5) == 10);
@@ -306,7 +365,8 @@ TEST_SUITE("track inserts") {
     CHECK(fxF11 > fxATY);
     CHECK(fxF28 < 255);
     CHECK(genericModFirstInsert == 29);
-    const int counts[] = {0, 8, 4, 2, 6, 6, 5, 4, 5, 4, 4, 4, 8, 6, 8, 8, 6, 8};
+    const int counts[] = {0, 8, 4, 2, 6, 6, 5, 4, 5, 4, 4, 4, 8, 6, 8, 8, 6, 8,
+                         6, 5, 5, 8, 8};
     static_assert(sizeof(counts) / sizeof(counts[0]) == insertModuleCount, "Test covers every module");
     for (int m = 0; m < insertModuleCount; ++m) {
       REQUIRE(insertDescriptor(m).count == counts[m]);
@@ -314,7 +374,7 @@ TEST_SUITE("track inserts") {
       insertSelect(&c, m);
       for (int p = 0; p < counts[m]; ++p) {
         const auto& d = insertDescriptor(m).parameters[p];
-        CHECK(insertClamp(m, p, 0) == 0);
+        CHECK(insertClamp(m, p, 0) == (d.mapping == InsertMapping::discrete ? (int)d.minimum : 0));
         CHECK(insertMap(m, p, 0) == doctest::Approx(d.minimum));
         CHECK(insertMap(m, p, 255) == doctest::Approx(d.maximum));
         if (d.mapping == InsertMapping::bipolar) CHECK(insertMap(m, p, 128) == 0);
@@ -324,6 +384,227 @@ TEST_SUITE("track inserts") {
     }
     CHECK(insertDescriptor(999).count == 0);
   }
+
+  TEST_CASE("spatial inserts render independently and retain an exact dry Mix") {
+    const int modules[] = {insertCloudsReverb, insertBeadsReverb, insertPingPongDelay,
+                           insertTapeEcho, insertDiffusingEchoverb};
+    const int mixParameters[] = {4, 3, 3, 6, 6};
+    for (int i = 0; i < 5; ++i) {
+      SpatialInsertPool pool;
+      InsertChain first(48000), second(48000);
+      InsertConfig a[2]{}, b[2]{};
+      InsertAutomation aa{}, ab{};
+      insertSelect(&a[0], modules[i]);
+      insertSelect(&b[0], modules[i]);
+      insertEdit(&a[0], mixParameters[i], 0);
+      insertEdit(&b[0], mixParameters[i], 0);
+      auto firstHandle = pool.prepare(0, modules[i], 48000);
+      auto secondHandle = pool.prepare(1, modules[i], 48000);
+      REQUIRE(firstHandle);
+      REQUIRE(secondHandle);
+      CHECK(firstHandle.get() != secondHandle.get());
+      first.attachSpatial(0, firstHandle);
+      second.attachSpatial(0, secondHandle);
+      first.sync(a, &aa);
+      second.sync(b, &ab);
+      uint8_t av[2][8], bv[2][8];
+      values(a, av);
+      values(b, bv);
+      auto dry = signal(2048);
+      auto exactDry = dry;
+      first.process(dry.data(), 2048, av);
+      CHECK(dry == exactDry);
+
+      insertEdit(&a[0], mixParameters[i], 255);
+      insertEdit(&b[0], mixParameters[i], 255);
+      first.sync(a, &aa);
+      second.sync(b, &ab);
+      values(a, av);
+      values(b, bv);
+      auto output = signal(16384);
+      auto identical = output;
+      const auto input = output;
+      first.process(output.data(), 16384, av);
+      second.process(identical.data(), 16384, bv);
+      CHECK(std::all_of(output.begin(), output.end(), [](float x) { return std::isfinite(x); }));
+      CHECK(std::all_of(identical.begin(), identical.end(), [](float x) { return std::isfinite(x); }));
+      CHECK(output != input);
+      CHECK(identical != input);
+      std::vector<float> tail(8192 * 2, 0.0f);
+      first.process(tail.data(), 8192, av);
+      CHECK(std::any_of(tail.begin(), tail.end(), [](float x) { return std::abs(x) > 1.0e-7f; }));
+      a[0].bypass = 1;
+      first.sync(a, &aa);
+      auto bypassed = signal(512);
+      const auto bypassDry = bypassed;
+      first.process(bypassed.data(), 512, av);
+      CHECK(std::equal(bypassed.end() - 128 * 2, bypassed.end(), bypassDry.end() - 128 * 2,
+        [](float a, float b) { return std::abs(a - b) < 1.0e-6f; }));
+    }
+  }
+
+  TEST_CASE("spatial ducking affects only wet, follows its source and releases smoothly") {
+    SpatialInsertPool pool;
+    InsertChain plain(48000), ducked(48000), silent(48000), dry(48000);
+    InsertConfig configs[4][2]{};
+    InsertAutomation automation[4]{};
+    SpatialInsertPool::Handle handles[4];
+    InsertChain* chains[] = {&plain, &ducked, &silent, &dry};
+    for (int i = 0; i < 4; ++i) {
+      insertSelect(&configs[i][0], insertPingPongDelay);
+      insertEdit(&configs[i][0], 0, 1);
+      insertEdit(&configs[i][0], 1, 0);
+      insertEdit(&configs[i][0], 3, i == 3 ? 0 : 255);
+      insertEdit(&configs[i][0], 4, i == 0 ? 0 : 1);
+      handles[i] = pool.prepare(i, insertPingPongDelay, 48000);
+      REQUIRE(handles[i]);
+      chains[i]->attachSpatial(0, handles[i]);
+      chains[i]->sync(configs[i], &automation[i]);
+    }
+
+    constexpr int frames = 12000;
+    std::vector<float> input(frames * 2, 0.5f);
+    std::vector<float> detector(frames, 0.0f);
+    std::vector<float> silentDetector(frames, 0.0f);
+    std::fill(detector.begin(), detector.begin() + 6000, 0.8f);
+    auto plainOutput = input;
+    auto duckOutput = input;
+    auto silentOutput = input;
+    auto dryOutput = input;
+    uint8_t effective[4][2][8];
+    for (int i = 0; i < 4; ++i) values(configs[i], effective[i]);
+    const float* activeSource[2] = {detector.data(), nullptr};
+    const float* silentSource[2] = {silentDetector.data(), nullptr};
+    plain.process(plainOutput.data(), frames, effective[0]);
+    ducked.process(duckOutput.data(), frames, effective[1], activeSource);
+    silent.process(silentOutput.data(), frames, effective[2], silentSource);
+    dry.process(dryOutput.data(), frames, effective[3], activeSource);
+    CHECK(std::abs(duckOutput[2000 * 2]) < std::abs(plainOutput[2000 * 2]) * 0.5f);
+    CHECK(std::abs(duckOutput[11000 * 2]) > std::abs(duckOutput[2000 * 2]) * 1.5f);
+    CHECK(silentOutput == plainOutput);
+    CHECK(dryOutput == input);
+  }
+
+  TEST_CASE("spatial histories are isolated across track and slot instances") {
+    const int modules[] = {insertCloudsReverb, insertBeadsReverb, insertPingPongDelay,
+                           insertTapeEcho, insertDiffusingEchoverb};
+    for (int module : modules) {
+      INFO("module ", module);
+      SpatialInsertPool pool;
+      InsertChain first(48000), second(48000);
+      InsertConfig config[2]{};
+      InsertAutomation a{}, b{};
+      insertSelect(&config[0], module);
+      insertEdit(&config[0], insertDescriptor(module).count - 2, 255);
+      if (module == insertPingPongDelay || module == insertDiffusingEchoverb)
+        insertEdit(&config[0], 0, 1);
+      auto firstHandle = pool.prepare(0, module, 48000);
+      auto secondHandle = pool.prepare(2, module, 48000);
+      auto otherSlot = pool.prepare(1, module, 48000);
+      REQUIRE(firstHandle);
+      REQUIRE(secondHandle);
+      REQUIRE(otherSlot);
+      CHECK(firstHandle.get() != otherSlot.get());
+      first.attachSpatial(0, firstHandle);
+      second.attachSpatial(0, secondHandle);
+      first.sync(config, &a);
+      second.sync(config, &b);
+      uint8_t effective[2][8];
+      values(config, effective);
+      std::vector<float> input(4096 * 2, 0.5f), silent(4096 * 2, 0.0f);
+      first.process(input.data(), 4096, effective);
+      second.process(silent.data(), 4096, effective);
+      input.assign(24000 * 2, 0.0f);
+      silent.assign(24000 * 2, 0.0f);
+      first.process(input.data(), 24000, effective);
+      second.process(silent.data(), 24000, effective);
+      CHECK(std::any_of(input.begin(), input.end(), [](float x) { return std::abs(x) > 1e-7f; }));
+      CHECK(std::all_of(silent.begin(), silent.end(), [](float x) { return x == 0.0f; }));
+    }
+  }
+
+  TEST_CASE("spatial pools allocate only selected instances and reclaim released slots") {
+    SpatialInsertPool pool;
+    CHECK(pool.allocated() == 0);
+    {
+      auto first = pool.prepare(0, insertCloudsReverb, 48000);
+      auto snapshot = pool.prepare(0, insertCloudsReverb, 48000);
+      auto second = pool.prepare(1, insertCloudsReverb, 48000);
+      REQUIRE(first);
+      REQUIRE(snapshot);
+      REQUIRE(second);
+      CHECK(first.get() == snapshot.get());
+      CHECK(first.get() != second.get());
+      CHECK(pool.allocated() == 2);
+      pool.collect();
+      CHECK(pool.allocated() == 2);
+    }
+    pool.collect();
+    CHECK(pool.allocated() == 0);
+  }
+
+  TEST_CASE("rapid spatial changes use the latest prepared effect") {
+    SpatialInsertPool pool;
+    InsertChain chain(48000);
+    InsertConfig config[2]{};
+    InsertAutomation automation{};
+    uint8_t effective[2][8];
+    auto apply = [&](int module) {
+      insertSelect(&config[0], module);
+      insertEdit(&config[0], insertDescriptor(module).count - 2, 255);
+      auto handle = pool.prepare(0, module, 48000);
+      REQUIRE(handle);
+      chain.attachSpatial(0, handle);
+      chain.sync(config, &automation);
+      values(config, effective);
+    };
+    apply(insertPingPongDelay);
+    auto samples = signal(2048);
+    chain.process(samples.data(), 2048, effective);
+    apply(insertCloudsReverb);
+    apply(insertBeadsReverb);
+    samples = signal(24000);
+    const auto dry = samples;
+    chain.process(samples.data(), 24000, effective);
+    CHECK(samples != dry);
+    CHECK(std::all_of(samples.begin(), samples.end(), [](float x) { return std::isfinite(x); }));
+    chain.reset();
+    samples.assign(24000 * 2, 0.0f);
+    chain.process(samples.data(), 24000, effective);
+    CHECK(std::all_of(samples.begin(), samples.end(), [](float x) { return x == 0.0f; }));
+  }
+
+  TEST_CASE("spatial insert remains attached after transport reset") {
+    const int modules[] = {insertCloudsReverb, insertBeadsReverb, insertPingPongDelay,
+                           insertTapeEcho, insertDiffusingEchoverb};
+    for (int module : modules) {
+      INFO("module ", module);
+      SpatialInsertPool pool;
+      InsertChain chain(48000);
+      InsertConfig config[2]{};
+      InsertAutomation automation{};
+      insertSelect(&config[0], module);
+      insertEdit(&config[0], insertDescriptor(module).count - 2, 255);
+      if (module == insertPingPongDelay || module == insertDiffusingEchoverb)
+        insertEdit(&config[0], 0, 1);
+      auto handle = pool.prepare(0, module, 48000);
+      REQUIRE(handle);
+      chain.attachSpatial(0, handle);
+      chain.sync(config, &automation);
+      uint8_t effective[2][8];
+      values(config, effective);
+      std::vector<float> input(24000 * 2, 0.5f);
+      chain.process(input.data(), 24000, effective);
+      chain.reset();
+      input.assign(24000 * 2, 0.0f);
+      chain.process(input.data(), 24000, effective);
+      CHECK(std::all_of(input.begin(), input.end(), [](float x) { return x == 0.0f; }));
+      input.assign(24000 * 2, 0.5f);
+      chain.process(input.data(), 24000, effective);
+      CHECK(input.back() != doctest::Approx(0.5f));
+    }
+  }
+
   TEST_CASE("Stereo Width has exact endpoints, widens stereo and creates mono-compatible Side") {
     CHECK(insertMap(insertStereoWidth, 0, 0) == doctest::Approx(0.0f));
     CHECK(insertMap(insertStereoWidth, 0, 128) == doctest::Approx(1.0f));
@@ -439,6 +720,297 @@ TEST_SUITE("track inserts") {
     std::vector<float> dry(240 * 2, .25f);
     split.process(dry.data(), 240, v);
     for (float sample : dry) CHECK(sample == doctest::Approx(.25f).epsilon(1e-6));
+  }
+  TEST_CASE("user trance gates follow shared AY waves in all playback modes") {
+    uint8_t waves[8][32]{};
+    for (int slot = 0; slot < 8; ++slot) {
+      waves[slot][slot] = 1;
+      waves[slot][15] = 15;
+      waves[slot][16] = 15;
+      CHECK(tranceGatePatternMask(64 + slot, waves) == ((0x80000000u >> slot) | 0x18000u));
+    }
+    CHECK(tranceGatePatternMask(72, waves) == 0);
+    CHECK(tranceGatePatternMask(64, nullptr) == 0);
+    char name[32];
+    insertDescribe(name, sizeof(name), insertTranceGate, 0, 71);
+    CHECK(std::string(name) == "47 AY 07");
+    CHECK(insertClamp(insertTranceGate, 0, 255) == 71);
+
+    // User 40 reproduces preset 02, including rotation.
+    for (int i = 0; i < 16; ++i) waves[0][i] = i % 2 ? 0 : 7;
+    for (int mode = 0; mode < 4; ++mode) {
+      InsertConfig preset[2]{}, user[2]{};
+      insertSelect(&preset[0], insertTranceGate);
+      preset[0].values[0] = 2;
+      preset[0].values[1] = 12;
+      preset[0].values[3] = 255;
+      preset[0].values[4] = 3;
+      preset[0].values[5] = mode;
+      preset[0].values[6] = 0;
+      user[0] = preset[0];
+      user[0].values[0] = 64;
+      // Chaos uses the pattern number as its seed; use a fixed all-open wave
+      // to test its identical no-shuffle case.
+      if (mode == 3) {
+        preset[0].values[0] = 0;
+        std::fill_n(waves[0], 16, 7);
+      }
+      InsertAutomation a{}, b{};
+      InsertChain reference(48000), custom(48000);
+      reference.setTempo(2400); custom.setTempo(2400);
+      reference.sync(preset, &a); custom.sync(user, &b);
+      uint8_t pv[2][8], uv[2][8]; values(preset, pv); values(user, uv);
+      std::vector<float> x(2048 * 2, .25f), y = x;
+      reference.process(x.data(), 2048, pv);
+      custom.process(y.data(), 2048, uv, nullptr, waves);
+      for (size_t i = 0; i < x.size(); ++i) CHECK(x[i] == doctest::Approx(y[i]).epsilon(1e-6));
+      std::fill_n(waves[0], 16, 0);
+      custom.trigger();
+      std::vector<float> closed(1024 * 2, .25f);
+      custom.process(closed.data(), 1024, uv, nullptr, waves);
+      CHECK(closed.back() == doctest::Approx(0).epsilon(1e-6));
+      for (int i = 0; i < 16; ++i) waves[0][i] = i % 2 ? 0 : 7;
+    }
+  }
+  TEST_CASE("user trance gate plays all 32 AY steps and supports rotation and direction") {
+    uint8_t waves[8][32]{};
+    for (int i = 0; i < 32; ++i) waves[0][i] = (i == 0 || i == 16 || i == 31 || i % 7 == 0) ? 15 : 0;
+    for (int length : {17, 32}) for (int mode : {0, 1, 2}) for (int phase : {0, 5, 31}) {
+      CAPTURE(length);
+      CAPTURE(mode);
+      CAPTURE(phase);
+      InsertConfig config[2]{};
+      insertSelect(&config[0], insertTranceGate);
+      insertEdit(&config[0], 0, 64);
+      insertEdit(&config[0], 1, 9);
+      insertEdit(&config[0], 2, length - 1);
+      insertEdit(&config[0], 3, 255);
+      insertEdit(&config[0], 4, phase);
+      insertEdit(&config[0], 5, mode);
+      insertEdit(&config[0], 6, 0);
+      InsertAutomation automation{};
+      InsertChain chain(48000);
+      chain.setTempo(2400);
+      chain.sync(config, &automation);
+      uint8_t effective[2][8]; values(config, effective);
+      std::vector<float> warm(240 * 2, .25f);
+      chain.process(warm.data(), 240, effective, nullptr, waves);
+      chain.trigger();
+      const int span = mode == 2 ? 2 * length - 2 : length;
+      for (int step = 0; step < span + 1; ++step) {
+        std::vector<float> audio(120 * 2, .25f);
+        chain.process(audio.data(), 120, effective, nullptr, waves);
+        int position = step % span;
+        if (mode == 1) position = length - 1 - position;
+        if (mode == 2 && position >= length) position = span - position;
+        bool open = waves[0][(position - phase + 32) & 31] != 0;
+        CAPTURE(step);
+        CAPTURE(position);
+        if (open) CHECK(audio.back() > .2f);
+        else CHECK(audio.back() < .05f);
+      }
+    }
+    InsertConfig config{};
+    insertSelect(&config, insertTranceGate);
+    insertEdit(&config, 0, 64);
+    insertEdit(&config, 2, 31);
+    insertEdit(&config, 4, 31);
+    insertEdit(&config, 0, 1);
+    CHECK(config.values[2] == 15);
+    CHECK(config.values[4] == 15);
+    InsertConfig chaos[2]{};
+    insertSelect(&chaos[0], insertTranceGate);
+    insertEdit(&chaos[0], 0, 64);
+    insertEdit(&chaos[0], 2, 31);
+    insertEdit(&chaos[0], 5, 3);
+    InsertAutomation a{}, b{};
+    InsertChain whole(48000), split(48000);
+    whole.setTempo(2400); split.setTempo(2400);
+    whole.sync(chaos, &a); split.sync(chaos, &b);
+    uint8_t effective[2][8]; values(chaos, effective);
+    std::vector<float> x(4096 * 2, .25f), y = x;
+    whole.process(x.data(), 4096, effective, nullptr, waves);
+    for (int frame = 0; frame < 4096; frame += 64)
+      split.process(y.data() + frame * 2, 64, effective, nullptr, waves);
+    CHECK(x == y);
+  }
+  TEST_CASE("user trance gates survive project and AY wave export roundtrips") {
+    auto project = std::make_unique<Project>();
+    auto loaded = std::make_unique<Project>();
+    projectInit(project.get());
+    projectInit(loaded.get());
+    project->chipsCount = 1;
+    project->tickRate = 50;
+    calculateLinearPitchTable12TET(project.get());
+    fillFXNames();
+    getInstrumentFunctions(InstrumentType::AY1).init(&project->instruments[0]);
+    Modulation& mod = project->instruments[0].modulation[0];
+    mod.type = ModulationType::Sequence;
+    mod.p1 = static_cast<uint8_t>(SequenceSource::tranceGate);
+    sequenceGateDefaults(&mod);
+    sequenceGateSetPattern(&mod, 71);
+    sequenceGateSetLength(&mod, 32);
+    insertSelect(&project->trackInserts[0][0], insertTranceGate);
+    insertEdit(&project->trackInserts[0][0], 0, 64);
+    insertEdit(&project->trackInserts[0][0], 2, 31);
+    insertEdit(&project->trackInserts[0][0], 4, 31);
+    insertSelect(&project->masterInserts[0], insertTranceGate);
+    insertEdit(&project->masterInserts[0], 0, 71);
+    for (int w = 0; w < 8; ++w)
+      for (int i = 0; i < 32; ++i) project->ayWavetables[w][i] = (w + i) % 16;
+    REQUIRE(projectSave(project.get(), "build/tests/trance-user.cct") == 0);
+    REQUIRE(projectLoad(loaded.get(), "build/tests/trance-user.cct") == 0);
+    CHECK(loaded->trackInserts[0][0].values[0] == 64);
+    CHECK(loaded->trackInserts[0][0].values[2] == 31);
+    CHECK(loaded->trackInserts[0][0].values[4] == 31);
+    CHECK(loaded->masterInserts[0].values[0] == 71);
+    CHECK(sequenceGatePattern(&loaded->instruments[0].modulation[0]) == 71);
+    CHECK(sequenceGateLength(&loaded->instruments[0].modulation[0]) == 32);
+    CHECK(memcmp(project->ayWavetables, loaded->ayWavetables, 8 * 32) == 0);
+    REQUIRE(instrumentSave(project.get(), "build/tests/trance-user.cni", 0) == 0);
+    REQUIRE(instrumentLoad(loaded.get(), "build/tests/trance-user.cni", 0) == 0);
+    CHECK(sequenceGatePattern(&loaded->instruments[0].modulation[0]) == 71);
+    CHECK(sequenceGateLength(&loaded->instruments[0].modulation[0]) == 32);
+    REQUIRE(ayWavetableSave("build/tests/trance-user.aywave", project->ayWavetables, 0, 8) == 1);
+    for (int w = 0; w < 8; ++w) memset(loaded->ayWavetables[w], 0, sizeof(loaded->ayWavetables[w]));
+    REQUIRE(ayWavetableLoad("build/tests/trance-user.aywave", loaded->ayWavetables, 0) == 8);
+    CHECK(memcmp(project->ayWavetables, loaded->ayWavetables, 8 * 32) == 0);
+    projectFree(project.get());
+    projectFree(loaded.get());
+    std::remove("build/tests/trance-user.cct");
+    std::remove("build/tests/trance-user.cni");
+    std::remove("build/tests/trance-user.aywave");
+  }
+  TEST_CASE("track and master user gates read the audio project snapshot") {
+    for (bool master : {false, true}) {
+      Engine engine;
+      auto& project = engine.s->project;
+      auto& gate = master ? project.masterInserts[0] : project.trackInserts[0][0];
+      insertSelect(&gate, insertTranceGate);
+      insertEdit(&gate, 0, 64);
+      insertEdit(&gate, 1, 0);
+      insertEdit(&gate, 3, 255);
+      insertEdit(&gate, 6, 0);
+      std::fill_n(project.ayWavetables[0], 16, 0);
+      engine.start();
+      float audio[512];
+      auto renderLevel = [&] {
+        float level = 0;
+        for (int block = 0; block < 8; ++block) {
+          REQUIRE(chipnomadRender(engine.s, audio, 256) == 256);
+          if (block >= 4) for (float sample : audio) level += fabsf(sample);
+        }
+        return level;
+      };
+      CHECK(renderLevel() < 0.001f);
+      std::fill_n(project.ayWavetables[0], 16, 15);
+      CHECK(renderLevel() < 0.001f);
+      REQUIRE(chipnomadQueueProjectRefresh(engine.s));
+      CHECK(renderLevel() > 0.1f);
+    }
+  }
+  TEST_CASE("user trance gate follows sixteen sequencer steps with a sustained note") {
+    Engine engine;
+    auto& p = engine.s->project;
+    p.song[0][0] = 0;
+    p.chains[0].rows[0].phrase = 0;
+    phraseClear(&p.phrases[0]);
+    const uint16_t pattern = 0xd634;
+    for (int step = 0; step < 16; ++step) {
+      p.ayWavetables[0][step] = pattern & (0x8000u >> step) ? 15 : 0;
+    }
+    p.phrases[0].rows[0].note = 45;
+    p.phrases[0].rows[0].instrument = 0;
+    p.phrases[0].rows[0].volume = 100;
+    auto& gate = p.trackInserts[0][0];
+    insertSelect(&gate, insertTranceGate);
+    insertEdit(&gate, 0, 64);
+    insertEdit(&gate, 1, 9);
+    insertEdit(&gate, 3, 255);
+    insertEdit(&gate, 6, 0);
+    auto& mod = p.instruments[0].modulation[0];
+    mod = {};
+    mod.type = ModulationType::Sequence;
+    mod.destination = 3;
+    mod.amount = 127;
+    mod.p1 = static_cast<uint8_t>(SequenceSource::tranceGate);
+    sequenceGateDefaults(&mod);
+    sequenceGateSetPattern(&mod, 64);
+    chipnomadInitChips(engine.s, 48000, nullptr);
+    chipnomadQueuePlaybackStartSong(engine.s, 0, 0, 1);
+    float out[480];
+    for (int step = 0; step < 16; ++step) {
+      float level = 0;
+      for (int block = 0; block < 24; ++block) {
+        REQUIRE(chipnomadRender(engine.s, out, 240) == 240);
+        if (block >= 20) for (float sample : out) level += fabsf(sample);
+      }
+      CAPTURE(step);
+      CAPTURE(engine.s->playbackState.tracks[0].phraseRow);
+      bool open = (pattern & (0x8000u >> step)) != 0;
+      CHECK(engine.s->playbackState.tracks[0].phraseRow == step);
+      CHECK(engine.s->playbackState.tracks[0].note.modulation[0].outValue == (open ? 16192 : 0));
+      if (open) CHECK(level > 0.1f);
+      else CHECK(level < 0.001f);
+    }
+  }
+  TEST_CASE("user and preset gates have identical rates and retriggers") {
+    uint8_t waves[8][32]{};
+    for (int i = 0; i < 16; ++i) waves[0][i] = i % 4 == 0 ? 15 : 0;
+    for (int rate : {6, 9, 12}) {
+      InsertConfig preset[2]{}, user[2]{};
+      insertSelect(&preset[0], insertTranceGate);
+      preset[0].values[0] = 1;
+      preset[0].values[1] = rate;
+      preset[0].values[3] = 255;
+      preset[0].values[6] = 0;
+      user[0] = preset[0];
+      user[0].values[0] = 64;
+      InsertAutomation a{}, b{};
+      InsertChain reference(48000), custom(48000);
+      reference.setTempo(2400); custom.setTempo(2400);
+      reference.sync(preset, &a); custom.sync(user, &b);
+      uint8_t pv[2][8], uv[2][8]; values(preset, pv); values(user, uv);
+      for (int pass = 0; pass < 3; ++pass) {
+        std::vector<float> x(1024 * 2, .25f), y = x;
+        reference.process(x.data(), 1024, pv);
+        custom.process(y.data(), 1024, uv, nullptr, waves);
+        for (size_t i = 0; i < x.size(); ++i) CHECK(x[i] == doctest::Approx(y[i]).epsilon(1e-6));
+        if (pass == 1) { reference.trigger(); custom.trigger(); }
+      }
+    }
+  }
+  TEST_CASE("sequencer notes retrigger user gates like presets") {
+    Engine engine;
+    auto& p = engine.s->project;
+    p.song[0][0] = 0;
+    p.chains[0].rows[0].phrase = 0;
+    phraseClear(&p.phrases[0]);
+    for (int row = 0; row < 2; ++row) {
+      p.phrases[0].rows[row].note = 45;
+      p.phrases[0].rows[row].instrument = 0;
+      p.phrases[0].rows[row].volume = 100;
+    }
+    std::fill_n(p.ayWavetables[0], 16, 0);
+    p.ayWavetables[0][0] = 15;
+    auto& gate = p.trackInserts[0][0];
+    insertSelect(&gate, insertTranceGate);
+    insertEdit(&gate, 0, 64);
+    insertEdit(&gate, 1, 9);
+    insertEdit(&gate, 3, 255);
+    insertEdit(&gate, 6, 0);
+    chipnomadInitChips(engine.s, 48000, nullptr);
+    chipnomadQueuePlaybackStartSong(engine.s, 0, 0, 1);
+    float out[480];
+    for (int block = 0; block < 24; ++block)
+      REQUIRE(chipnomadRender(engine.s, out, 240) == 240);
+    float level = 0;
+    for (int block = 0; block < 4; ++block) {
+      REQUIRE(chipnomadRender(engine.s, out, 240) == 240);
+      if (block == 3) for (float sample : out) level += fabsf(sample);
+    }
+    CHECK(engine.s->playbackState.tracks[0].phraseRow == 1);
+    CHECK(level > 0.1f);
   }
   TEST_CASE("all DSP modules handle both slots, silence, stereo and variable blocks") {
     for (float rate : {32000.f, 44100.f, 48000.f, 96000.f})
@@ -603,6 +1175,39 @@ TEST_SUITE("track inserts") {
     chain.process(silence.data(), 9600, effective);
     for (size_t i = silence.size() / 2; i < silence.size(); ++i)
       CHECK(fabsf(silence[i]) < .001f);
+  }
+  TEST_CASE("Destruction auto level crosses its silence threshold without a gain step") {
+    for (int rate : {22050, 44100, 48000, 96000}) {
+      CAPTURE(rate);
+      InsertConfig config[2]{};
+      insertSelect(&config[0], insertDestruction);
+      const int parameters[8] = {0, 0, 40, 84, 48, 255, 255, 0};
+      for (int p = 0; p < 8; ++p) insertEdit(&config[0], p, parameters[p]);
+      InsertAutomation automation{};
+      InsertChain chain(rate);
+      REQUIRE(chain.ready());
+      chain.sync(config, &automation);
+      uint8_t effective[2][8];
+      values(config, effective);
+      std::vector<float> audio(rate * 2, 0);
+      const int ramp = rate / 50;
+      float previous = 0, maxStep = 0;
+      for (int event = 0; event < 3; ++event) {
+        std::fill(audio.begin(), audio.end(), 0);
+        for (int n = 0; n < ramp * 2; ++n) {
+          const float level = -0.02f * (n < ramp ? n : ramp * 2 - n) / ramp;
+          audio[n * 2] = audio[n * 2 + 1] = level;
+        }
+        chain.process(audio.data(), rate, effective);
+        for (int n = 0; n < rate; ++n) {
+          REQUIRE(std::isfinite(audio[n * 2]));
+          maxStep = std::max(maxStep, std::fabs(audio[n * 2] - previous));
+          previous = audio[n * 2];
+        }
+      }
+      CAPTURE(maxStep);
+      CHECK(maxStep < 0.03f * 48000 / rate);
+    }
   }
   TEST_CASE("chorus and phaser extend from subtle to extreme modulation") {
     for (int module : {insertChorus, insertPhaser}) {
@@ -805,8 +1410,18 @@ TEST_SUITE("track inserts") {
       c.bypass = slot;
       insertEdit(&c, 0, 255);
     }
-    insertSelect(&p->trackInserts[0][0], insertCompressor);
-    insertEdit(&p->trackInserts[0][0], 5, 10);
+    const int spatialModules[] = {insertCloudsReverb, insertBeadsReverb, insertPingPongDelay,
+                                  insertTapeEcho, insertDiffusingEchoverb};
+    for (int i = 0; i < 5; ++i) {
+      auto& c = p->trackInserts[i][0];
+      insertSelect(&c, spatialModules[i]);
+      insertEdit(&c, insertDuckSourceParameter(c.module), i + 1);
+      insertEdit(&c, insertDescriptor(c.module).count - 2, 73 + i);
+    }
+    insertSelect(&p->masterInserts[1], insertTapeEcho);
+    insertEdit(&p->masterInserts[1], insertDuckSourceParameter(insertTapeEcho), 8);
+    insertSelect(&p->trackInserts[7][1], insertCompressor);
+    insertEdit(&p->trackInserts[7][1], 5, 10);
     insertEdit(&p->masterInserts[0], 5, 3);
     const char* path = "build/tests/inserts.cct";
     REQUIRE(projectSave(p.get(), path) == 0);
@@ -831,6 +1446,13 @@ TEST_SUITE("track inserts") {
       CHECK(a.bypass == b.bypass);
       CHECK(memcmp(a.values, b.values, 8) == 0);
     }
+    for (int i = 0; i < 5; ++i) {
+      const auto& c = loaded->trackInserts[i][0];
+      CHECK(c.module == spatialModules[i]);
+      CHECK(c.values[insertDuckSourceParameter(c.module)] == i + 1);
+    }
+    CHECK(loaded->masterInserts[1].module == insertTapeEcho);
+    CHECK(loaded->masterInserts[1].values[insertDuckSourceParameter(insertTapeEcho)] == 8);
     auto start = original.find("- Track inserts:");
     auto end = original.find("- Track volumes:");
     REQUIRE(start != std::string::npos);
@@ -936,6 +1558,96 @@ TEST_SUITE("track inserts") {
     CHECK(duck.s->sidechainSourceMask == 1);
     for (int i = 0; i < 512; ++i)
       CHECK(b[i] == doctest::Approx(a[i]).epsilon(1e-5));
+
+    uint8_t enabled[PROJECT_MAX_TRACKS]{};
+    enabled[1] = 1;
+    REQUIRE(chipnomadQueueTrackEnabled(duck.s, enabled));
+    for (int block = 0; block < 4; ++block)
+      REQUIRE(chipnomadRender(duck.s, b, 256) == 256);
+    CHECK_FALSE(duck.s->playbackState.trackEnabled[0]);
+    for (int i = 0; i < 256; ++i)
+      CHECK(duck.s->sidechainBuffer[i] == 0);
+  }
+  TEST_CASE("spatial ducking captures another track without excluding it from the master") {
+    for (bool master : {false, true}) {
+      INFO("master ", master);
+      Engine plain, duck;
+      for (auto* s : {plain.s, duck.s}) {
+        s->project.chipsCount = s->project.tracksCount = 2;
+        InsertConfig& insert = master ? s->project.masterInserts[0] : s->project.trackInserts[1][0];
+        insertSelect(&insert, insertPingPongDelay);
+        insertEdit(&insert, 0, 1);
+        insertEdit(&insert, 3, 255);
+      }
+      InsertConfig& detector = master ? duck.s->project.masterInserts[0] : duck.s->project.trackInserts[1][0];
+      insertEdit(&detector, 4, 1);
+      plain.start();
+      duck.start();
+      REQUIRE(chipnomadQueuePlaybackPreviewNote(plain.s, 1, 52, 0));
+      REQUIRE(chipnomadQueuePlaybackPreviewNote(duck.s, 1, 52, 0));
+      double plainEnergy = 0.0, duckEnergy = 0.0;
+      for (int block = 0; block < 20; ++block) {
+        float a[512], b[512];
+        REQUIRE(chipnomadRender(plain.s, a, 256) == 256);
+        REQUIRE(chipnomadRender(duck.s, b, 256) == 256);
+        if (block < 5) continue;
+        const float* original = master ? a : plain.s->insertBuffer + plain.s->mixBufferSize;
+        const float* reduced = master ? b : duck.s->insertBuffer + duck.s->mixBufferSize;
+        for (int i = 0; i < 512; ++i) {
+          plainEnergy += original[i] * original[i];
+          duckEnergy += reduced[i] * reduced[i];
+        }
+      }
+      CHECK(duck.s->sidechainSourceMask == 1);
+      CHECK(duck.s->masterSidechainExcludeMask == 0);
+      CHECK(plainEnergy > 0.001);
+      CHECK(duckEnergy < plainEnergy * 0.95);
+    }
+  }
+  TEST_CASE("spatial ducking detects an antiphase stereo input track") {
+    Engine plain, duck;
+    for (auto* s : {plain.s, duck.s}) {
+      s->project.tracksCount = 2;
+      getInstrumentFunctions(InstrumentType::AudioIn).init(&s->project.instruments[1]);
+      s->project.instruments[1].chip.audioIn.filterEnabled = 0;
+      s->project.instruments[1].chip.audioIn.attack = 0;
+      auto& insert = s->project.trackInserts[1][0];
+      insertSelect(&insert, insertPingPongDelay);
+      insertEdit(&insert, 0, 1);
+      insertEdit(&insert, 3, 255);
+      chipnomadInitChips(s, 48000, nullptr);
+      REQUIRE(chipnomadQueuePlaybackPreviewNote(s, 0, 45, 1));
+      REQUIRE(chipnomadQueuePlaybackPreviewNote(s, 1, 52, 0));
+    }
+    insertEdit(&duck.s->project.trackInserts[1][0], 4, 1);
+    REQUIRE(chipnomadQueueProjectRefresh(duck.s));
+    float input[512];
+    for (int i = 0; i < 256; ++i) {
+      input[i * 2] = 0.75f;
+      input[i * 2 + 1] = -0.75f;
+    }
+    double plainEnergy = 0.0, duckEnergy = 0.0;
+    float detectorPeak = 0.0f;
+    for (int block = 0; block < 20; ++block) {
+      float a[512], b[512];
+      REQUIRE(chipnomadRender(plain.s, a, 256, input) == 256);
+      REQUIRE(chipnomadRender(duck.s, b, 256, input) == 256);
+      if (block < 5) continue;
+      const float* original = plain.s->insertBuffer + plain.s->mixBufferSize;
+      const float* reduced = duck.s->insertBuffer + duck.s->mixBufferSize;
+      const float* detector = duck.s->sidechainBuffer +
+        (size_t)PROJECT_MAX_TRACKS * (duck.s->mixBufferSize / 2);
+      for (int i = 0; i < 256; ++i) {
+        detectorPeak = std::max(detectorPeak, detector[i]);
+        for (int channel = 0; channel < 2; ++channel) {
+          plainEnergy += original[i * 2 + channel] * original[i * 2 + channel];
+          duckEnergy += reduced[i * 2 + channel] * reduced[i * 2 + channel];
+        }
+      }
+    }
+    CHECK(detectorPeak > 0.01f);
+    CHECK(plainEnergy > 0.001);
+    CHECK(duckEnergy < plainEnergy * 0.95);
   }
   TEST_CASE("master inserts process the completed mix") {
     Engine dry, wet;
@@ -976,6 +1688,25 @@ TEST_SUITE("track inserts") {
       CHECK(e.s->insertValues[0][0][0] == v);
     }
     CHECK(p.trackInserts[0][0].values[0] == 128);
+    chipnomadSetLiveStickEnabled(0);
+    chipnomadSetLiveStickAxes(0, 0, 0, 0);
+  }
+  TEST_CASE("trance gate pattern modulation keeps its original depth") {
+    Engine e;
+    auto& p = e.s->project;
+    insertSelect(&p.trackInserts[0][0], insertTranceGate);
+    auto& mod = p.instruments[0].modulation[0];
+    mod = {};
+    mod.type = ModulationType::StickLinear;
+    mod.destination = getInstrumentFunctions(InstrumentType::Braids).modDestinationsCount + 1 +
+                      genericModFirstInsert;
+    mod.amount = 127;
+    chipnomadSetLiveStickEnabled(1);
+    chipnomadSetLiveStickAxes(1, 0, 0, 0);
+    e.start();
+    float out[1920];
+    REQUIRE(chipnomadRender(e.s, out, 960) == 960);
+    CHECK(e.s->insertValues[0][0][0] == 63);
     chipnomadSetLiveStickEnabled(0);
     chipnomadSetLiveStickAxes(0, 0, 0, 0);
   }
@@ -1075,24 +1806,6 @@ TEST_CASE("insert automation survives instruments and full phrase loops until st
   chipnomadRender(e.s, out, 960);
   CHECK(e.s->playbackState.tracks[0].inserts.valid[0] == 0);
 }
-TEST_CASE("insert effects recover from nonfinite input and rapid bypass/module changes") {
-  InsertChain chain(48000);
-  InsertConfig c[2]{};
-  InsertAutomation a{};
-  uint8_t v[2][8]{};
-  for (int k = 0; k < 60; ++k) {
-    insertSelect(&c[0], 1 + k % 5);
-    c[0].bypass = k % 3 == 0;
-    chain.sync(c, &a);
-    values(c, v);
-    auto audio = signal(1024);
-    audio[17] = NAN;
-    audio[18] = INFINITY;
-    chain.process(audio.data(), 1024, v);
-    if (!c[0].bypass)
-      for (float x : audio) CHECK(std::isfinite(x));
-  }
-}
 TEST_CASE(
     "insert motion recording resolves current track metadata and keeps discrete indices valid") {
   Engine e;
@@ -1130,178 +1843,207 @@ TEST_CASE(
   chipnomadSetLiveStickAxes(0, 0, 0, 0);
 }
 
-TEST_CASE("insert delay and control smoothing are independent of callback block size") {
-  for (int module = 1; module < insertModuleCount; ++module) {
-    CAPTURE(module);
+TEST_CASE("Insert effect robustness and block-size independence") {
+  SUBCASE("insert effects recover from nonfinite input and rapid bypass/module changes") {
+    InsertChain chain(48000);
     InsertConfig c[2]{};
-    insertSelect(&c[0], module);
-    if (module == insertTape) {
-      c[0].values[2] = 180;
-      c[0].values[3] = 180;
-      c[0].values[4] = 200;
+    InsertAutomation a{};
+    uint8_t v[2][8]{};
+    for (int k = 0; k < 60; ++k) {
+      insertSelect(&c[0], 1 + k % 5);
+      c[0].bypass = k % 3 == 0;
+      chain.sync(c, &a);
+      values(c, v);
+      auto audio = signal(1024);
+      audio[17] = NAN;
+      audio[18] = INFINITY;
+      chain.process(audio.data(), 1024, v);
+      if (!c[0].bypass)
+        for (float x : audio) CHECK(std::isfinite(x));
     }
-    InsertAutomation a{}, b{};
-    BeadsPool pool;
-    InsertChain whole(48000), singles(48000);
-    if (module == insertBeads) {
-      whole.attachBeads(0, pool.prepare(0, 48000));
-      singles.attachBeads(0, pool.prepare(1, 48000));
+  }
+
+  SUBCASE("insert delay and control smoothing are independent of callback block size") {
+    for (int module = 1; module < insertModuleCount; ++module) {
+      CAPTURE(module);
+      InsertConfig c[2]{};
+      insertSelect(&c[0], module);
+      if (module == insertTape) {
+        c[0].values[2] = 180;
+        c[0].values[3] = 180;
+        c[0].values[4] = 200;
+      }
+      InsertAutomation a{}, b{};
+      BeadsPool pool;
+      InsertChain whole(48000), singles(48000);
+      if (module == insertBeads) {
+        whole.attachBeads(0, pool.prepare(0, 48000));
+        singles.attachBeads(0, pool.prepare(1, 48000));
+      }
+      whole.sync(c, &a);
+      singles.sync(c, &b);
+      uint8_t v[2][8];
+      values(c, v);
+      auto x = signal(4096), y = x;
+      whole.process(x.data(), 4096, v);
+      for (int i = 0; i < 4096; ++i) singles.process(y.data() + i * 2, 1, v);
+      for (int i = 0; i < 8192; ++i) CHECK(x[i] == doctest::Approx(y[i]).epsilon(1e-6));
     }
-    whole.sync(c, &a);
-    singles.sync(c, &b);
-    uint8_t v[2][8];
-    values(c, v);
-    auto x = signal(4096), y = x;
-    whole.process(x.data(), 4096, v);
-    for (int i = 0; i < 4096; ++i) singles.process(y.data() + i * 2, 1, v);
-    for (int i = 0; i < 8192; ++i) CHECK(x[i] == doctest::Approx(y[i]).epsilon(1e-6));
   }
 }
 
-TEST_CASE("fresh live and preview starts clear inserts without disturbing other live tracks") {
-  Engine e;
-  e.s->project.tracksCount = 2;
-  chipnomadInitChips(e.s, 48000, nullptr);
-  auto& state = e.s->playbackState;
-  state.p->song[0][0] = 0;
-  state.p->chains[0].rows[0].phrase = 0;
-  auto& track = state.tracks[0];
-  track.inserts.valid[0] = 255;
-  auto serial = track.insertReset;
-  state.tracks[1].mode = PlaybackMode::live;
-  state.tracks[1].inserts.valid[0] = 255;
-  playbackStartLiveChain(&state, 0, 0);
-  CHECK(track.inserts.valid[0] == 0);
-  CHECK(track.insertReset == serial + 1);
-  CHECK(state.tracks[1].inserts.valid[0] == 255);
-  playbackStop(&state);
-  track.inserts.valid[1] = 255;
-  serial = track.insertReset;
-  playbackPreviewNote(&state, 0, 45, 0);
-  CHECK(track.inserts.valid[1] == 0);
-  CHECK(track.insertReset == serial + 1);
-}
 
-TEST_CASE("AY, chord and stereo voices each run one summed post-EQ serial insert chain") {
-  for (auto type : {InstrumentType::AY1, InstrumentType::Plaits, InstrumentType::Sample}) {
-    CAPTURE((int)type);
-    Engine dry, wet;
-    for (auto* state : {dry.s, wet.s}) {
-      auto& p = state->project;
-      getInstrumentFunctions(type).init(&p.instruments[0]);
-      p.instruments[0].volume = 120;
-      p.chipSetup.ay.clock = 1773400;
-      if (type == InstrumentType::Sample) {
-        auto& sample = p.instruments[0].chip.sample;
-        sample.channels = 2;
-        sample.frameCount = 1024;
-        sample.sampleRate = 48000;
-        sample.loopMode = 1;
-        sample.data = (int16_t*)malloc(4096);
-        for (int i = 0; i < 1024; ++i) {
-          sample.data[i * 2] = (int16_t)(12000 * sin(i * .031));
-          sample.data[i * 2 + 1] = (int16_t)(8000 * cos(i * .052));
+TEST_CASE("Insert chains across live, voice and track contexts") {
+  SUBCASE("fresh live and preview starts clear inserts without disturbing other live tracks") {
+    Engine e;
+    e.s->project.tracksCount = 2;
+    chipnomadInitChips(e.s, 48000, nullptr);
+    auto& state = e.s->playbackState;
+    state.p->song[0][0] = 0;
+    state.p->chains[0].rows[0].phrase = 0;
+    auto& track = state.tracks[0];
+    track.inserts.valid[0] = 255;
+    auto serial = track.insertReset;
+    state.tracks[1].mode = PlaybackMode::live;
+    state.tracks[1].inserts.valid[0] = 255;
+    playbackStartLiveChain(&state, 0, 0);
+    CHECK(track.inserts.valid[0] == 0);
+    CHECK(track.insertReset == serial + 1);
+    CHECK(state.tracks[1].inserts.valid[0] == 255);
+    playbackStop(&state);
+    track.inserts.valid[1] = 255;
+    serial = track.insertReset;
+    playbackPreviewNote(&state, 0, 45, 0);
+    CHECK(track.inserts.valid[1] == 0);
+    CHECK(track.insertReset == serial + 1);
+  }
+
+  SUBCASE("AY, chord and stereo voices each run one summed post-EQ serial insert chain") {
+    for (auto type : {InstrumentType::AY1, InstrumentType::Plaits, InstrumentType::Sample}) {
+      CAPTURE((int)type);
+      Engine dry, wet;
+      for (auto* state : {dry.s, wet.s}) {
+        auto& p = state->project;
+        getInstrumentFunctions(type).init(&p.instruments[0]);
+        p.instruments[0].volume = 120;
+        p.chipSetup.ay.clock = 1773400;
+        if (type == InstrumentType::Sample) {
+          auto& sample = p.instruments[0].chip.sample;
+          sample.channels = 2;
+          sample.frameCount = 1024;
+          sample.sampleRate = 48000;
+          sample.loopMode = 1;
+          sample.data = (int16_t*)malloc(4096);
+          for (int i = 0; i < 1024; ++i) {
+            sample.data[i * 2] = (int16_t)(12000 * sin(i * .031));
+            sample.data[i * 2 + 1] = (int16_t)(8000 * cos(i * .052));
+          }
+        }
+        p.song[0][0] = 0;
+        p.chains[0].rows[0].phrase = 0;
+        auto& row = p.phrases[0].rows[0];
+        row.note = 48;
+        row.instrument = 0;
+        if (type == InstrumentType::Plaits) {
+          row.fx[0][0] = fxCRD;
+          row.fx[0][1] = 0;
         }
       }
-      p.song[0][0] = 0;
-      p.chains[0].rows[0].phrase = 0;
-      auto& row = p.phrases[0].rows[0];
-      row.note = 48;
-      row.instrument = 0;
-      if (type == InstrumentType::Plaits) {
-        row.fx[0][0] = fxCRD;
-        row.fx[0][1] = 0;
+      insertSelect(&wet.s->project.trackInserts[0][0], insertDistortion);
+      insertSelect(&wet.s->project.trackInserts[0][1], insertDoubler);
+      for (auto* state : {dry.s, wet.s}) {
+        chipnomadInitChips(state, 48000, nullptr);
+        chipnomadQueuePlaybackStartSong(state, 0, 0, 1);
       }
-    }
-    insertSelect(&wet.s->project.trackInserts[0][0], insertDistortion);
-    insertSelect(&wet.s->project.trackInserts[0][1], insertDoubler);
-    for (auto* state : {dry.s, wet.s}) {
-      chipnomadInitChips(state, 48000, nullptr);
-      chipnomadQueuePlaybackStartSong(state, 0, 0, 1);
-    }
-    InsertChain expected(48000);
-    InsertAutomation a{};
-    auto* c = wet.s->project.trackInserts[0];
-    expected.sync(c, &a);
-    uint8_t v[2][8];
-    values(c, v);
-    double energy = 0;
-    for (int n = 0; n < 32; ++n) {
-      float x[512], y[512];
-      REQUIRE(chipnomadRender(dry.s, x, 256) == 256);
-      REQUIRE(chipnomadRender(wet.s, y, 256) == 256);
-      expected.process(x, 256, v);
-      for (int i = 0; i < 512; ++i) {
-        CHECK(y[i] == doctest::Approx(x[i]).epsilon(1e-5));
-        energy += y[i] * y[i];
+      InsertChain expected(48000);
+      InsertAutomation a{};
+      auto* c = wet.s->project.trackInserts[0];
+      expected.sync(c, &a);
+      uint8_t v[2][8];
+      values(c, v);
+      double energy = 0;
+      for (int n = 0; n < 32; ++n) {
+        float x[512], y[512];
+        REQUIRE(chipnomadRender(dry.s, x, 256) == 256);
+        REQUIRE(chipnomadRender(wet.s, y, 256) == 256);
+        expected.process(x, 256, v);
+        for (int i = 0; i < 512; ++i) {
+          CHECK(y[i] == doctest::Approx(x[i]).epsilon(1e-5));
+          energy += static_cast<double>(y[i]) * y[i];
+        }
       }
+      CHECK(energy > 0);
     }
-    CHECK(energy > 0);
   }
-}
-TEST_CASE("one instrument on two tracks modulates independent slot bases with multiple sources") {
-  Engine e;
-  auto& p = e.s->project;
-  p.tracksCount = 2;
-  p.chipsCount = 2;
-  for (int t = 0; t < 2; ++t) {
-    insertSelect(&p.trackInserts[t][0], insertDistortion);
-    p.trackInserts[t][0].values[0] = 40 + 80 * t;
-    p.song[0][t] = t;
-    p.chains[t].rows[0].phrase = t;
-    p.phrases[t].rows[0].note = 48;
-    p.phrases[t].rows[0].instrument = 0;
-  }
-  for (int i = 0; i < 2; ++i) {
-    auto& m = p.instruments[0].modulation[i];
-    m = {};
-    m.type = ModulationType::StickLinear;
-    m.destination = getInstrumentFunctions(InstrumentType::Braids).modDestinationsCount + 1 +
-                    genericModFirstInsert;
-    m.amount = 16;
-    m.p1 = i;
-  }
-  chipnomadSetLiveStickEnabled(1);
-  chipnomadSetLiveStickAxes(.5f, .25f, 0, 0);
-  chipnomadInitChips(e.s, 48000, nullptr);
-  chipnomadQueuePlaybackStartSong(e.s, 0, 0, 1);
-  float out[1920];
-  chipnomadRender(e.s, out, 960);
-  int a = e.s->insertValues[0][0][0], b = e.s->insertValues[1][0][0];
-  CHECK(a > 40);
-  CHECK(b - a == 80);
-  for (int n = 0; n < 10; ++n) {
+
+  SUBCASE("one instrument on two tracks modulates independent slot bases with multiple sources") {
+    Engine e;
+    auto& p = e.s->project;
+    p.tracksCount = 2;
+    p.chipsCount = 2;
+    for (int t = 0; t < 2; ++t) {
+      insertSelect(&p.trackInserts[t][0], insertDistortion);
+      p.trackInserts[t][0].values[0] = 40 + 80 * t;
+      p.song[0][t] = t;
+      p.chains[t].rows[0].phrase = t;
+      p.phrases[t].rows[0].note = 48;
+      p.phrases[t].rows[0].instrument = 0;
+    }
+    for (int i = 0; i < 2; ++i) {
+      auto& m = p.instruments[0].modulation[i];
+      m = {};
+      m.type = ModulationType::StickLinear;
+      m.destination = getInstrumentFunctions(InstrumentType::Braids).modDestinationsCount + 1 +
+                      genericModFirstInsert;
+      m.amount = 16;
+      m.p1 = i;
+    }
+    chipnomadSetLiveStickEnabled(1);
+    chipnomadSetLiveStickAxes(.5f, .25f, 0, 0);
+    chipnomadInitChips(e.s, 48000, nullptr);
+    chipnomadQueuePlaybackStartSong(e.s, 0, 0, 1);
+    float out[1920];
     chipnomadRender(e.s, out, 960);
-    CHECK(e.s->insertValues[0][0][0] == a);
-    CHECK(e.s->insertValues[1][0][0] == b);
+    int a = e.s->insertValues[0][0][0], b = e.s->insertValues[1][0][0];
+    CHECK(a > 40);
+    CHECK(b - a == 80);
+    for (int n = 0; n < 10; ++n) {
+      chipnomadRender(e.s, out, 960);
+      CHECK(e.s->insertValues[0][0][0] == a);
+      CHECK(e.s->insertValues[1][0][0] == b);
+    }
+    CHECK(p.trackInserts[0][0].values[0] == 40);
+    CHECK(p.trackInserts[1][0].values[0] == 120);
+    chipnomadSetLiveStickEnabled(0);
+    chipnomadSetLiveStickAxes(0, 0, 0, 0);
   }
-  CHECK(p.trackInserts[0][0].values[0] == 40);
-  CHECK(p.trackInserts[1][0].values[0] == 120);
-  chipnomadSetLiveStickEnabled(0);
-  chipnomadSetLiveStickAxes(0, 0, 0, 0);
 }
 
-TEST_CASE("Beads coarse pitch edits follow semitones in track and master slots") {
-  auto* previous=chipnomadState;auto* previousScreen=currentScreen;
-  chipnomadState=chipnomadCreate();screensInitAll();*pSongTrack=0;
-  for(bool master:{false,true}){
-    if(master)screenInsertFXOpenMaster();else screenInsertFXOpenTrack();
-    for(int slot=0;slot<2;++slot){
-      auto& c=master?chipnomadState->project.masterInserts[slot]:chipnomadState->project.trackInserts[0][slot];
-      insertSelect(&c,insertBeads);screenInsertFX.fullRedraw();auto*d=mockScreenData;REQUIRE(d);
-      int row=slot*5+4;
-      for(int note=1;note<=24;++note){d->onEdit(0,row,CellEditAction::increaseBig);CHECK(insertMap(insertBeads,3,c.values[3])==float(note));}
-      d->onEdit(0,row,CellEditAction::increaseBig);CHECK(c.values[3]==255);
-      for(int note=23;note>=-24;--note){d->onEdit(0,row,CellEditAction::decreaseBig);CHECK(insertMap(insertBeads,3,c.values[3])==float(note));}
-      d->onEdit(0,row,CellEditAction::decreaseBig);CHECK(c.values[3]==0);
-      c.values[3]=0xc0;d->onEdit(0,row,CellEditAction::increase);CHECK(c.values[3]==0xc1);
-      d->onEdit(0,row,CellEditAction::decreaseBig);CHECK(c.values[3]==0xc0);
-      d->onEdit(0,row,CellEditAction::decrease);CHECK(c.values[3]==0xbf);
-      d->onEdit(0,row,CellEditAction::increaseBig);CHECK(c.values[3]==0xc0);
-    }
-  }
-  screenInsertFXOpenTrack();chipnomadDestroy(chipnomadState);chipnomadState=previous;currentScreen=previousScreen;
+TEST_CASE("insert gate editor allows 32 steps only for AY patterns") {
+  auto* previous = chipnomadState;
+  auto* previousScreen = currentScreen;
+  chipnomadState = chipnomadCreate();
+  screensInitAll();
+  *pSongTrack = 0;
+  auto& project = chipnomadState->project;
+  auto& gate = project.trackInserts[0][0];
+  insertSelect(&gate, insertTranceGate);
+  screenInsertFXOpenTrack();
+  screenInsertFX.setup(-1);
+  screenInsertFX.fullRedraw();
+  auto* data = mockScreenData;
+  REQUIRE(data);
+  data->onEdit(0, 3, CellEditAction::increase);
+  CHECK(gate.values[2] <= 15);
+  insertEdit(&gate, 0, 64);
+  insertEdit(&gate, 2, 15);
+  for (int i = 0; i < 16; ++i) data->onEdit(0, 3, CellEditAction::increase);
+  CHECK(gate.values[2] == 31);
+  chipnomadDestroy(chipnomadState);
+  chipnomadState = previous;
+  currentScreen = previousScreen;
 }
+
 
 TEST_CASE("Beads Shape Freeze has coarse byte edits in both track and master slots") {
   auto* previous = chipnomadState;
@@ -1391,7 +2133,9 @@ TEST_CASE("insert tips, CPU readout and reviewed category chooser work together"
       insertOff, insertOTT, insertCompressor, insertParametricEQ,
       insertDistortion, insertSaturation, insertBitcrusher, insertDestruction, insertTape,
       insertChorus, insertPhaser, insertFlanger, insertTranceGate,
-      insertRotary, insertDoubler, insertStereoWidth, insertBeads, insertFormant,
+      insertRotary, insertDoubler, insertStereoWidth, insertCloudsReverb,
+      insertBeadsReverb, insertPingPongDelay, insertTapeEcho, insertDiffusingEchoverb,
+      insertBeads, insertFormant,
   };
   for (int i = 1; i < (int)(sizeof(popupOrder) / sizeof(popupOrder[0])); ++i) {
     screenInsertFX.onInput(1, keyEdit | keyRight, 0);

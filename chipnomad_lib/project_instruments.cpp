@@ -1,6 +1,20 @@
 #include <string.h>
+#include <algorithm>
+#include <vector>
 #include "project_instruments.h"
 #include "sq80_patch.h"
+
+const char* audioModulationModeName(AudioModulationMode mode) {
+  static const char* names[] = {"ENV", "WAVE", "AM", "RING", "--", "--", "DIODE", "FOLD", "XOR", "COMPARE", "VOCODER"};
+  const int index = (int)mode;
+  return index >= 0 && index < (int)AudioModulationMode::totalCount ? names[index] : "ENV";
+}
+
+bool audioModulationModeSupported(InstrumentType type, AudioModulationMode mode) {
+  if (mode == AudioModulationMode::envelope || mode == AudioModulationMode::wave) return true;
+  return audioModulationModeValid((uint8_t)mode) &&
+    type != InstrumentType::Midi && type != InstrumentType::none;
+}
 #include "project.h"
 #include "monk_patch.h"
 #include "sid_patch.h"
@@ -37,12 +51,18 @@ int modulationIsLiveStick(ModulationType type) {
 
 int modulationIsAdditive(ModulationType type) {
   return type == ModulationType::LFO || type == ModulationType::SlowLFO ||
-         type == ModulationType::Sequence || modulationIsLiveStick(type);
+         type == ModulationType::Sequence || type == ModulationType::Audio || modulationIsLiveStick(type);
 }
 
-uint8_t sequenceGatePattern(const Modulation* modulation) { return modulation->p3 & 63; }
+uint8_t sequenceGatePattern(const Modulation* modulation) {
+  return modulation->p3 < tranceGateUserFirst + tranceGateUserCount ? modulation->p3 : modulation->p3 & 63;
+}
 uint8_t sequenceGateRate(const Modulation* modulation) { return modulation->p4 & 15; }
-uint8_t sequenceGateLength(const Modulation* modulation) { return (modulation->p4 >> 4) + 1; }
+uint8_t sequenceGateLength(const Modulation* modulation) {
+  // The fifth length bit uses an otherwise unused Sequence Gate parameter bit.
+  return (modulation->p4 >> 4) + 1 +
+    (tranceGatePatternLengthLimit(sequenceGatePattern(modulation)) == 32 && (modulation->p2 & 0x80) ? 16 : 0);
+}
 SequenceGateTrigger sequenceGateTrigger(const Modulation* modulation) {
   uint8_t value = modulation->p5 & 7;
   return value < static_cast<uint8_t>(SequenceGateTrigger::totalCount) ? static_cast<SequenceGateTrigger>(value) : SequenceGateTrigger::free;
@@ -54,9 +74,18 @@ void sequenceGateDefaults(Modulation* modulation) {
   modulation->p4 = (15 << 4) | 9; // 16 steps, 1/16.
   modulation->p5 = 0;
 }
-void sequenceGateSetPattern(Modulation* modulation, uint8_t value) { modulation->p3 = value & 63; }
+void sequenceGateSetPattern(Modulation* modulation, uint8_t value) {
+  uint8_t length = sequenceGateLength(modulation);
+  modulation->p3 = std::min<uint8_t>(tranceGateUserFirst + tranceGateUserCount - 1, value);
+  if (length > tranceGatePatternLengthLimit(modulation->p3))
+    sequenceGateSetLength(modulation, tranceGatePatternLengthLimit(modulation->p3));
+}
 void sequenceGateSetRate(Modulation* modulation, uint8_t value) { modulation->p4 = (modulation->p4 & 0xf0) | std::min<uint8_t>(14, value); }
-void sequenceGateSetLength(Modulation* modulation, uint8_t value) { modulation->p4 = (modulation->p4 & 15) | ((std::min<uint8_t>(16, std::max<uint8_t>(1, value)) - 1) << 4); }
+void sequenceGateSetLength(Modulation* modulation, uint8_t value) {
+  value = std::min<uint8_t>(tranceGatePatternLengthLimit(sequenceGatePattern(modulation)), std::max<uint8_t>(1, value));
+  modulation->p2 = (modulation->p2 & 0x7f) | (value > 16 ? 0x80 : 0);
+  modulation->p4 = (modulation->p4 & 15) | (((value - 1) & 15) << 4);
+}
 void sequenceGateSetTrigger(Modulation* modulation, SequenceGateTrigger value) { modulation->p5 = (modulation->p5 & 0xf8) | static_cast<uint8_t>(value); }
 void sequenceGateSetAccents(Modulation* modulation, uint8_t value) { modulation->p5 = (modulation->p5 & 7) | (std::min<uint8_t>(16, value) << 3); }
 
@@ -171,10 +200,10 @@ static void initVoicePostSettings(InstrumentVoicePostSettings* post) {
   post->filterCutoffHz = FILTER_CUTOFF_MAX_HZ;
   post->filterResonance = 0;
   post->filterColor = 128;
-  post->attack = 0;
+  post->attack = 8;
   post->decay = 0;
   post->sustain = 255;
-  post->release = 0;
+  post->release = 20;
   post->envelopeShape = 0x80;
 }
 
@@ -325,14 +354,39 @@ static const char* modNameDrumSynth(int modIndex) {
 int drumSynthMacroUsed(DrumSynthEngine engine, int macro) {
   return (int)engine >= 0 && (int)engine < (int)DrumSynthEngine::totalCount && macro >= 0 && macro < 6;
 }
+int drumSynthClapSlaps(uint8_t control) {
+  return control <= 128 ? 1 + (control * 3 + 64) / 128 : 4 + ((control - 128) * 4 + 63) / 127;
+}
+uint8_t drumSynthClapSlapsControl(int slaps) {
+  slaps = std::clamp(slaps, 1, 8);
+  return slaps <= 4 ? ((slaps - 1) * 128 + 1) / 3 : 128 + ((slaps - 4) * 127 + 2) / 4;
+}
 static int initDrumSynthInstrument(Instrument* instrument) {
   initCommon(instrument); instrument->type = InstrumentType::DrumSynth;
   InstrumentDrumSynth* d = &instrument->chip.drumSynth;
   d->engine = DrumSynthEngine::kick; d->decay = 72; d->tone = 128;
   d->sweep = 150; d->noise = 24; d->fm = 32; d->drive = 28;
-  initVoicePostSettings(d); return 0;
+  initVoicePostSettings(d); d->attack = d->release = 0; return 0;
 }
 static int freeDrumSynthInstrument(Instrument* instrument) { freeCommon(instrument); return 0; }
+
+const char* digiSophieModelName(int model) {
+  static const char* names[] = {"FUSE", "BOOM", "PIPE", "SHARD"};
+  return names[std::clamp(model, 0, 3)];
+}
+static const char* modNameDigiSophie(int index) {
+  static const char* names[] = {"Off", "Volume", "Pitch", "Decay", "Color", "Sweep", "Metal", "Feedback", "Fold", "Cutoff", "Reso"};
+  return names[index];
+}
+static int initDigiSophieInstrument(Instrument* instrument) {
+  initDrumSynthInstrument(instrument);
+  instrument->type = InstrumentType::DigiSophie;
+  auto& d = instrument->chip.drumSynth;
+  d.decay = 160; d.tone = 128; d.sweep = 128;
+  d.noise = 128; d.fm = 64; d.drive = 0;
+  d.attack = 8; d.release = 20;
+  return 0;
+}
 
 static const char* modNameMonk(int index) {
   static const char* names[] = {"-", "Volume", "Pitch", "Vowel", "Voice", "Breath", "Glide", "Vibrato", "Vib rate"};
@@ -391,9 +445,12 @@ static int initOPL3Instrument(Instrument* instrument) {
 static int initSQ80Instrument(Instrument* i){initCommon(i);i->type=InstrumentType::SQ80ESQ;initSQ80Patch(i->chip.sq80);strcpy(i->name,"Init SQ80");return 0;}
 #endif
 static int initSIDInstrument(Instrument* i){initCommon(i);i->type=InstrumentType::SID;initSIDPatch(&i->chip.sid);strcpy(i->name,"Moving Pulse");return 0;}
-static int initSegaInstrument(Instrument* i){initCommon(i);i->type=InstrumentType::SegaPSG;simpleChipApplyPreset(i,0);return 0;}
-static int initGBPulseInstrument(Instrument* i){initCommon(i);i->type=InstrumentType::GBPulse;simpleChipApplyPreset(i,0);return 0;}
-static int initGBNoiseInstrument(Instrument* i){initCommon(i);i->type=InstrumentType::GBNoise;simpleChipApplyPreset(i,0);return 0;}
+static void initSimpleChipEnvelope(Instrument* i) {
+  i->chip.simpleChip.attack = 8; i->chip.simpleChip.release = 20;
+}
+static int initSegaInstrument(Instrument* i){initCommon(i);i->type=InstrumentType::SegaPSG;simpleChipApplyPreset(i,0);initSimpleChipEnvelope(i);return 0;}
+static int initGBPulseInstrument(Instrument* i){initCommon(i);i->type=InstrumentType::GBPulse;simpleChipApplyPreset(i,0);initSimpleChipEnvelope(i);return 0;}
+static int initGBNoiseInstrument(Instrument* i){initCommon(i);i->type=InstrumentType::GBNoise;simpleChipApplyPreset(i,0);initSimpleChipEnvelope(i);return 0;}
 static const char* modNameSintered(int modIndex) {
   static const char* names[] = {"Off", "Volume", "Pitch", "Decay", "Mod", "A", "B", "Motion", "C", "Cutoff", "Reso"};
   return modIndex >= 0 && modIndex < 11 ? names[modIndex] : "Off";
@@ -402,9 +459,44 @@ static int initSinteredInstrument(Instrument* instrument) {
   initCommon(instrument); instrument->type = InstrumentType::Sintered;
   InstrumentSintered* s = &instrument->chip.sintered;
   s->model = SinteredModel::knot; s->decay = 82; s->mod = 112; s->a = 128;
-  s->b = 96; s->motion = 128; s->c = 64; initVoicePostSettings(s); return 0;
+  s->b = 96; s->motion = 128; s->c = 64; s->gate = 0; initVoicePostSettings(s); s->attack = s->release = 0; return 0;
 }
 static int freeSinteredInstrument(Instrument* instrument) { freeCommon(instrument); return 0; }
+
+// Bass808 - modern sustained 808 bass synth (NOT a TR-808 kick recreation).
+static const char* modNameBass808(int modIndex) {
+  static const char* names[] = {"Off", "Volume", "Pitch", "OSC", "Sub", "SubLvl", "Drive", "Glide", "Cutoff", "Reso"};
+  return modIndex >= 0 && modIndex < 10 ? names[modIndex] : "Off";
+}
+static int initBass808Instrument(Instrument* instrument) {
+  initCommon(instrument); instrument->type = InstrumentType::Bass808;
+  InstrumentBass808* b = &instrument->chip.bass808;
+  b->waveform = (uint8_t)Bass808Waveform::sine;
+  b->subWaveform = 0;            // sub off by default
+  b->subLevel = 0;
+  b->drive = 24;                  // light saturation
+  b->glide = 0;                   // no portamento by default
+  b->envelopeMode = 2;            // VCA ADSR by default (TRIG = 0)
+  initVoicePostSettings(b);
+  // Sensible defaults for a sustained sub-bass: short attack, long
+  // sustain, medium release, using Fatty's linear timing scale.
+  b->attack = 0;
+  b->decay = 32;
+  b->sustain = 255;
+  b->release = 64;
+  b->envelopeShape = 0x80;
+  // Default filter: warm LP with slight resonance and a wide-open cutoff,
+  // so a new instrument is audible immediately (the 1.2 kHz default
+  // muffled sub-bass notes).
+  b->filterEnabled = 1;
+  b->filterCharacter = 2;          // classic
+  b->filterMode = 0;               // low-pass
+  b->filterSlope24dB = 1;
+  b->filterCutoffHz = FILTER_CUTOFF_MAX_HZ;
+  b->filterResonance = 32;
+  return 0;
+}
+static int freeBass808Instrument(Instrument* instrument) { freeCommon(instrument); return 0; }
 
 static const char* modNameMidi(int modIndex) {
   return "Off";
@@ -435,6 +527,7 @@ static int initLayerInstrument(Instrument* instrument) {
 // The one source of truth for family metadata.  Values are accessed through
 // typed code below; no union member is addressed by an offset.
 #define D(n, f, r, v) {n, (FXId)(f), r, v}
+#define O(n, f, r, v, order) {n, (FXId)(f), r, v, order}
 #define N D("-", instrumentNoFX, 0, InstrumentMotionValue::raw)
 static const InstrumentModDestination destAudioIn[] = {N,
   D("Volume", instrumentNoFX, 255, InstrumentMotionValue::raw),
@@ -460,16 +553,19 @@ static const InstrumentModDestination destBraids[] = {N,D("Volume",instrumentNoF
 static const InstrumentModDestination destSample[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Start",fxSST,255,InstrumentMotionValue::raw),D("End",fxSEN,255,InstrumentMotionValue::raw),D("Speed",fxSSP,500,InstrumentMotionValue::speed),D("Loop",fxSLP,4,InstrumentMotionValue::raw),D("Cutoff",fxSCF,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxSRS,255,InstrumentMotionValue::raw)};
 static const InstrumentModDestination destPlaits[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Harmonic",fxPHA,16384,InstrumentMotionValue::raw),D("Timbre",fxPTM,16384,InstrumentMotionValue::raw),D("Morph",fxPMO,16384,InstrumentMotionValue::raw),D("AuxMix",fxPAX,255,InstrumentMotionValue::raw),D("Cutoff",fxPCF,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxPRS,255,InstrumentMotionValue::raw)};
 static const InstrumentModDestination destSCWF[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Detune",fxSDT,255,InstrumentMotionValue::raw),D("Mix",fxSMX,255,InstrumentMotionValue::raw),D("Cutoff",fxSCF2,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxSRS2,255,InstrumentMotionValue::raw)};
-static const InstrumentModDestination destBYOWTBL[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Detune",fxSDT,255,InstrumentMotionValue::raw),D("Mix",fxSMX,255,InstrumentMotionValue::raw),D("Index A",fxBIA,255,InstrumentMotionValue::raw),D("Index B",fxBIB,255,InstrumentMotionValue::raw),D("Cutoff",fxSCF2,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxSRS2,255,InstrumentMotionValue::raw)};
-static const InstrumentModDestination destAChChid[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Cutoff",fxACF,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxARS,255,InstrumentMotionValue::raw),D("EnvMod",fxAEM,255,InstrumentMotionValue::raw),D("Decay",fxADC,255,InstrumentMotionValue::raw),D("Accent",fxAAC,255,InstrumentMotionValue::raw),D("Timbre",fxATM,16384,InstrumentMotionValue::raw),D("Color",fxACL,16384,InstrumentMotionValue::raw)};
+static const InstrumentModDestination destBYOWTBL[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),O("Detune",fxSDT,255,InstrumentMotionValue::raw,5),O("Mix",fxSMX,255,InstrumentMotionValue::raw,6),O("Index A",fxBIA,255,InstrumentMotionValue::raw,3),O("Index B",fxBIB,255,InstrumentMotionValue::raw,4),D("Cutoff",fxSCF2,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxSRS2,255,InstrumentMotionValue::raw)};
+static const InstrumentModDestination destAChChid[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Cutoff",fxACF,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxARS,255,InstrumentMotionValue::raw),D("EnvMod",fxAEM,255,InstrumentMotionValue::raw),D("Decay",fxADC,255,InstrumentMotionValue::raw),D("Accent",fxAAC,255,InstrumentMotionValue::raw),O("Timbre",fxATM,16384,InstrumentMotionValue::raw,3),O("Color",fxACL,16384,InstrumentMotionValue::raw,4)};
 static const InstrumentModDestination destDrumSynth[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Decay",fxDDC,255,InstrumentMotionValue::raw),D("Tone",fxDTO,255,InstrumentMotionValue::raw),D("Sweep",fxDSW,255,InstrumentMotionValue::raw),D("Noise",fxDNO,255,InstrumentMotionValue::raw),D("FM",fxDFM,255,InstrumentMotionValue::raw),D("Drive",fxDDR,255,InstrumentMotionValue::raw),D("Cutoff",fxDCF,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxDRS,255,InstrumentMotionValue::raw)};
+static const InstrumentModDestination destDigiSophie[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Decay",fxDDC,255,InstrumentMotionValue::raw),D("Color",fxDTO,255,InstrumentMotionValue::raw),D("Sweep",fxDSW,255,InstrumentMotionValue::raw),D("Metal",fxDNO,255,InstrumentMotionValue::raw),D("Feedback",fxDFM,255,InstrumentMotionValue::raw),D("Fold",fxDDR,255,InstrumentMotionValue::raw),D("Cutoff",fxDCF,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxDRS,255,InstrumentMotionValue::raw)};
 static const InstrumentModDestination destMonk[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Vowel",fxMWV,255,InstrumentMotionValue::raw),D("Voice",fxMIN,255,InstrumentMotionValue::raw),D("Breath",fxMAM,255,InstrumentMotionValue::raw),D("Glide",fxMFL,255,InstrumentMotionValue::raw),D("Vibrato",fxMFB,255,InstrumentMotionValue::raw),D("Vib rate",fxMSH,255,InstrumentMotionValue::raw)};
 static const InstrumentModDestination destMME[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Waves",fxMWV,255,InstrumentMotionValue::raw),D("Interval",fxMIN,255,InstrumentMotionValue::raw),D("Amount",fxMAM,255,InstrumentMotionValue::raw),D("Flow",fxMFL,255,InstrumentMotionValue::raw),D("Feedback",fxMFB,255,InstrumentMotionValue::raw),D("Shaper",fxMSH,255,InstrumentMotionValue::raw),D("Cutoff",fxMCF,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxMRS,255,InstrumentMotionValue::raw)};
 static const InstrumentModDestination destSintered[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("Decay",fxSDC,255,InstrumentMotionValue::raw),D("Mod",fxSMD,255,InstrumentMotionValue::raw),D("A",fxSA,255,InstrumentMotionValue::raw),D("B",fxSB,255,InstrumentMotionValue::raw),D("Motion",fxSMO,255,InstrumentMotionValue::raw),D("C",fxSC,255,InstrumentMotionValue::raw),D("Cutoff",fxSCF3,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxSRS3,255,InstrumentMotionValue::raw)};
+static const InstrumentModDestination destBass808[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw),D("OSC",fxBWF,3,InstrumentMotionValue::raw),D("Sub",fxBSW,4,InstrumentMotionValue::raw),D("SubLvl",fxBSL,255,InstrumentMotionValue::raw),D("Drive",fxBDR,255,InstrumentMotionValue::raw),D("Glide",fxGLD,255,InstrumentMotionValue::raw),D("Cutoff",fxB80CF,FILTER_CUTOFF_MAX_HZ,InstrumentMotionValue::cutoff),D("Reso",fxB80RS,255,InstrumentMotionValue::raw)};
 static const InstrumentModDestination destMidi[] = {N};
 static const InstrumentModDestination destOPLL[] = {N,D("Volume",instrumentNoFX,255,InstrumentMotionValue::raw),D("Pitch",instrumentNoFX,0,InstrumentMotionValue::raw)};
 #undef N
 #undef D
+#undef O
 #define F(f, n) {(FXId)(f), n}
 static const InstrumentFX fxAY1[]={F(fxAYM,"AYM"),F(fxNOI,"NOI"),F(fxNOA,"NOA"),F(fxERT,"ERT"),F(fxEAU,"EAU"),F(fxEVB,"EVB"),F(fxEBN,"EBN"),F(fxESL,"ESL"),F(fxENT,"ENT"),F(fxEPT,"EPT"),F(fxEPL,"EPL"),F(fxEPH,"EPH")};
 static const InstrumentFX fxAY2[]={F(fxAYM,"AYM"),F(fxNOI,"NOI"),F(fxNOA,"NOA"),F(fxTNN,"TNN"),F(fxTNP,"TNP"),F(fxTNF,"TNF"),F(fxTRT,"TRT"),F(fxEAU,"EAU"),F(fxENN,"ENN"),F(fxENP,"ENP"),F(fxENF,"ENF"),F(fxERT,"ERT"),F(fxSFT,"SFT"),F(fxSFN,"SFN"),F(fxSFP,"SFP"),F(fxSFF,"SFF"),F(fxSRT,"SRT"),F(fxSFM,"SFM"),F(fxPWM,"PWM"),F(fxSPL,"SPL"),F(fxSWT,"SWT")};
@@ -485,6 +581,7 @@ static const InstrumentFX fxMonk[]={F(fxMWV,"MWV"),F(fxMIN,"MIN"),F(fxMAM,"MAM")
 static const InstrumentFX fxMME[]={F(fxMMD,"MMD"),F(fxMWV,"MWV"),F(fxMIN,"MIN"),F(fxMAM,"MAM"),F(fxMFL,"MFL"),F(fxMFB,"MFB"),F(fxMSH,"MSH"),F(fxMCF,"MCF"),F(fxMRS,"MRS")};
 static const InstrumentFX fxSoundFont[]={F(fxFPT,"FPT"),F(fxFCF,"FCF"),F(fxFRS,"FRS"),F(fxFAT,"FAT"),F(fxFHD,"FHD"),F(fxFDC,"FDC"),F(fxFSU,"FSU"),F(fxFRL,"FRL")};
 static const InstrumentFX fxSintered[]={F(fxSMDL,"SMD"),F(fxSDC,"SDC"),F(fxSMD,"SMP"),F(fxSA,"SMA"),F(fxSB,"SMB"),F(fxSMO,"SMO"),F(fxSC,"SMC"),F(fxSCF3,"SCF"),F(fxSRS3,"SRS")};
+static const InstrumentFX fxBass808[]={F(fxBWF,"BWF"),F(fxBSW,"BSW"),F(fxBSL,"BSL"),F(fxBDR,"BDR"),F(fxGLD,"GLD"),F(fxB80CF,"BCF"),F(fxB80RS,"BRS")};
 static const InstrumentFX fxMidi[]={F(fxMC1,"MC1"),F(fxMC2,"MC2"),F(fxMC3,"MC3"),F(fxMC4,"MC4")};
 #undef F
 #define COUNT(a) (uint8_t)(sizeof(a) / sizeof((a)[0]))
@@ -518,15 +615,17 @@ static const InstrumentDefinition instrumentDefinitions[] = {
   {"Genesis FM",InstrumentCategory::fm,InstrumentScreenKind::opl,destOPLL,COUNT(destOPLL),NULL,0,{2,modNameOPLL,initGenesisInstrument,freeNoneInstrument,1,0}},
   {"Arcade FM",InstrumentCategory::fm,InstrumentScreenKind::opl,destOPLL,COUNT(destOPLL),NULL,0,{2,modNameOPLL,initArcadeInstrument,freeNoneInstrument,1,0}},
   {"SID",InstrumentCategory::chip,InstrumentScreenKind::opl,destOPLL,COUNT(destOPLL),NULL,0,{2,modNameOPLL,initSIDInstrument,freeNoneInstrument,0,0}},
+  {"SOUNDFONT",InstrumentCategory::sample,InstrumentScreenKind::soundfont,destOPLL,COUNT(destOPLL),fxSoundFont,COUNT(fxSoundFont),{2,modNameOPLL,initSoundFontInstrument,freeNoneInstrument,0,0}},
+  {"MonkSynth",InstrumentCategory::synth,InstrumentScreenKind::monk,destMonk,COUNT(destMonk),fxMonk,COUNT(fxMonk),{8,modNameMonk,initMonkInstrument,freeNoneInstrument,1,0}},
+  {"Audio in",InstrumentCategory::utility,InstrumentScreenKind::audioIn,destAudioIn,COUNT(destAudioIn),fxAudioIn,COUNT(fxAudioIn),{3,modNameAudioIn,initAudioInInstrument,freeNoneInstrument,1,0}},
+  {"Layer",InstrumentCategory::utility,InstrumentScreenKind::layer,destLayer,COUNT(destLayer),fxLayer,COUNT(fxLayer),{7,modNameNone,initLayerInstrument,freeNoneInstrument,0,0}},
+  {"DigiSophie",InstrumentCategory::drums,InstrumentScreenKind::drumSynth,destDigiSophie,COUNT(destDigiSophie),fxDrumSynth,COUNT(fxDrumSynth),{10,modNameDigiSophie,initDigiSophieInstrument,freeDrumSynthInstrument,1,0}},
+  {"Fatty",InstrumentCategory::synth,InstrumentScreenKind::bass808,destBass808,COUNT(destBass808),fxBass808,COUNT(fxBass808),{9,modNameBass808,initBass808Instrument,freeBass808Instrument,1,0}},
 #if CHOOCHOO_EXPERIMENTAL_SQ80ESQ
   {"SQ80/ESQ",InstrumentCategory::synth,InstrumentScreenKind::sq80,destOPLL,COUNT(destOPLL),NULL,0,{2,modNameOPLL,initSQ80Instrument,freeNoneInstrument,0,0}},
 #else
   {"SQ80 unavailable",InstrumentCategory::none,InstrumentScreenKind::none,destNone,COUNT(destNone),NULL,0,{0,modNameNone,initNoneInstrument,freeNoneInstrument,0,0}},
 #endif
-  {"MonkSynth",InstrumentCategory::synth,InstrumentScreenKind::monk,destMonk,COUNT(destMonk),fxMonk,COUNT(fxMonk),{8,modNameMonk,initMonkInstrument,freeNoneInstrument,1,0}},
-  {"SOUNDFONT",InstrumentCategory::sample,InstrumentScreenKind::soundfont,destOPLL,COUNT(destOPLL),fxSoundFont,COUNT(fxSoundFont),{2,modNameOPLL,initSoundFontInstrument,freeNoneInstrument,0,0}},
-  {"Audio in",InstrumentCategory::utility,InstrumentScreenKind::audioIn,destAudioIn,COUNT(destAudioIn),fxAudioIn,COUNT(fxAudioIn),{3,modNameAudioIn,initAudioInInstrument,freeNoneInstrument,1,0}},
-  {"Layer",InstrumentCategory::utility,InstrumentScreenKind::layer,destLayer,COUNT(destLayer),fxLayer,COUNT(fxLayer),{7,modNameNone,initLayerInstrument,freeNoneInstrument,0,0}},
 };
 #undef COUNT
 
@@ -646,9 +745,11 @@ InstrumentVoicePostSettings* instrumentVoicePostSettings(Instrument* instrument)
     case InstrumentType::BYOWTBL: return &instrument->chip.byowtbl;
     case InstrumentType::Plaits:
     case InstrumentType::PlaitsAlt: return &instrument->chip.plaits;
+    case InstrumentType::DigiSophie:
     case InstrumentType::DrumSynth: return &instrument->chip.drumSynth;
     case InstrumentType::MME: return &instrument->chip.mme;
     case InstrumentType::Sintered: return &instrument->chip.sintered;
+    case InstrumentType::Bass808: return &instrument->chip.bass808;
     default: return NULL;
   }
 }
@@ -682,6 +783,7 @@ int instrumentMotionDestination(const Instrument* instrument, int destination, F
       *base = destination == 3 ? instrument->chip.byowtbl.detune : destination == 4 ? instrument->chip.byowtbl.mix : destination == 5 ? instrument->chip.byowtbl.frameIndex[0] : destination == 6 ? instrument->chip.byowtbl.frameIndex[1] : destination == 7 ? instrument->chip.byowtbl.filterCutoffHz : instrument->chip.byowtbl.filterResonance; break;
     case InstrumentType::AChChid:
       *base = destination == 3 ? instrument->chip.achchid.cutoff : destination == 4 ? instrument->chip.achchid.resonance * 255 / 100 : destination == 5 ? instrument->chip.achchid.envMod * 255 / 100 : destination == 6 ? instrument->chip.achchid.decay * 255 / 2000 : destination == 7 ? instrument->chip.achchid.accent * 255 / 100 : destination == 8 ? (instrument->chip.achchid.timbre + 64) / 129 : (instrument->chip.achchid.color + 64) / 129; break;
+    case InstrumentType::DigiSophie:
     case InstrumentType::DrumSynth:
       *base = destination == 3 ? instrument->chip.drumSynth.decay : destination == 4 ? instrument->chip.drumSynth.tone : destination == 5 ? instrument->chip.drumSynth.sweep : destination == 6 ? instrument->chip.drumSynth.noise : destination == 7 ? instrument->chip.drumSynth.fm : destination == 8 ? instrument->chip.drumSynth.drive : destination == 9 ? instrument->chip.drumSynth.filterCutoffHz : instrument->chip.drumSynth.filterResonance; break;
     case InstrumentType::Monk:
@@ -690,6 +792,14 @@ int instrumentMotionDestination(const Instrument* instrument, int destination, F
       *base = destination == 3 ? instrument->chip.mme.waves : destination == 4 ? instrument->chip.mme.interval : destination == 5 ? instrument->chip.mme.amount : destination == 6 ? instrument->chip.mme.flow : destination == 7 ? instrument->chip.mme.feedback : destination == 8 ? instrument->chip.mme.shaper : destination == 9 ? instrument->chip.mme.filterCutoffHz : instrument->chip.mme.filterResonance; break;
     case InstrumentType::Sintered:
       *base = destination == 3 ? instrument->chip.sintered.decay : destination == 4 ? instrument->chip.sintered.mod : destination == 5 ? instrument->chip.sintered.a : destination == 6 ? instrument->chip.sintered.b : destination == 7 ? instrument->chip.sintered.motion : destination == 8 ? instrument->chip.sintered.c : destination == 9 ? instrument->chip.sintered.filterCutoffHz : instrument->chip.sintered.filterResonance; break;
+    case InstrumentType::Bass808:
+      *base = destination == 3 ? instrument->chip.bass808.waveform :
+        destination == 4 ? instrument->chip.bass808.subWaveform :
+        destination == 5 ? instrument->chip.bass808.subLevel :
+        destination == 6 ? instrument->chip.bass808.drive :
+        destination == 7 ? instrument->chip.bass808.glide :
+        destination == 8 ? instrument->chip.bass808.filterCutoffHz :
+        instrument->chip.bass808.filterResonance; break;
     default: return 0;
   }
   return 1;
@@ -721,6 +831,8 @@ int instrumentCCDestinationValue(const Instrument* instrument, int destination, 
   if (!instrumentCCDestinationAvailable(instrument, destination)) return 0;
   if (destination >= midiCCDestinationAttack && destination <= midiCCDestinationRelease) return ccScale(cc, 255);
   const InstrumentModDestination* d = instrumentModDestination(instrument->type, destination);
+  if (instrument->type == InstrumentType::Bass808 && (destination == 3 || destination == 4))
+    return ccScale(cc, d->range);
   if (d->value == InstrumentMotionValue::cutoff) return (int)filterCutoffFromControl((uint8_t)ccScale(cc, 255));
   if (d->range == 16384) return ccScale(cc, 32767);
   if (d->value == InstrumentMotionValue::speed) return ccScale(cc, 500);
@@ -808,6 +920,7 @@ int instrumentSetCCDestination(Instrument* instrument, int destination, uint8_t 
       else if (destination == 9) instrument->chip.achchid.color = value;
       else return 0;
       break;
+    case InstrumentType::DigiSophie:
     case InstrumentType::DrumSynth:
       if (destination == 3) instrument->chip.drumSynth.decay = value;
       else if (destination == 4) instrument->chip.drumSynth.tone = value;
@@ -855,6 +968,16 @@ int instrumentSetCCDestination(Instrument* instrument, int destination, uint8_t 
       else if (destination == 10) instrument->chip.sintered.filterResonance = value;
       else return 0;
       break;
+    case InstrumentType::Bass808:
+      if (destination == 3) instrument->chip.bass808.waveform = value;
+      else if (destination == 4) instrument->chip.bass808.subWaveform = value;
+      else if (destination == 5) instrument->chip.bass808.subLevel = value;
+      else if (destination == 6) instrument->chip.bass808.drive = value;
+      else if (destination == 7) instrument->chip.bass808.glide = value;
+      else if (destination == 8) instrument->chip.bass808.filterCutoffHz = value;
+      else if (destination == 9) instrument->chip.bass808.filterResonance = value;
+      else return 0;
+      break;
     default: return 0;
   }
   return 1;
@@ -897,7 +1020,11 @@ const char* instrumentModDestinationName(InstrumentType type, int destination) {
 
 const char* instrumentModDestinationNameForInstrument(const Instrument* instrument, int destination) {
   if (instrument && destination >= 3 && destination <= 8) {
-    if (instrument->type == InstrumentType::MME) {
+    if (instrument->type == InstrumentType::DrumSynth &&
+        instrument->chip.drumSynth.engine == DrumSynthEngine::clap) {
+      static const char* names[] = {"Decay", "Tone", "Spacing", "Width", "Slaps", "Drive"};
+      return names[destination - 3];
+    } else if (instrument->type == InstrumentType::MME) {
       static const char* sync[] = {"Waves", "Interval", "SyncAmt", "Reset", "Feedback", "Shaper"};
       static const char* logic[] = {"Waves", "Interval", "Amount", "Logic", "Feedback", "Shaper"};
       static const char* vocode[] = {"Waves", "Interval", "Analyze", "Formant", "Feedback", "Shaper"};
@@ -931,4 +1058,83 @@ const char* instrumentCCDestinationName(const Instrument* instrument, int destin
   if (destination >= midiCCDestinationAttack && destination <= midiCCDestinationRelease)
     return envelope[destination - midiCCDestinationAttack];
   return instrumentModDestinationNameForInstrument(instrument, destination);
+}
+
+enum {
+  transferVolume = genericModTotalCount,
+  transferPitch, transferCutoff, transferResonance
+};
+
+static int sharedModulationTarget(const Instrument* instrument, int destination) {
+  int generic = instrumentGenericModDestination(instrument->type, destination);
+  if ((generic >= 0 && generic < genericModFMBrightness) ||
+      generic == genericModInstrumentPan || generic == genericModTrackPan) return generic;
+  if (generic == genericModSIDCutoff) return transferCutoff;
+  if (generic == genericModSIDResonance) return transferResonance;
+  if (generic >= genericModSIDAttack && generic <= genericModSIDRelease)
+    return genericModEnvelopeAttack + generic - genericModSIDAttack;
+  const auto* definition = instrumentModDestination(instrument->type, destination);
+  if (!definition) return -1;
+  if (strcmp(definition->name, "Volume") == 0) return transferVolume;
+  if (strcmp(definition->name, "Pitch") == 0) return transferPitch;
+  if (definition->value == InstrumentMotionValue::cutoff) return transferCutoff;
+  if (strcmp(definition->name, "Reso") == 0) return transferResonance;
+  return -1;
+}
+
+static std::vector<int> orderedModulationTargets(const Instrument* instrument) {
+  std::vector<int> destinations;
+  for (int d = 1; d <= getInstrumentFunctions(instrument->type).modDestinationsCount + genericModTotalCount; ++d)
+    if (instrumentModDestinationAvailable(instrument, d) && sharedModulationTarget(instrument, d) < 0)
+      destinations.push_back(d);
+  auto order = [&](int d) {
+    const auto* definition = instrumentModDestination(instrument->type, d);
+    return definition && definition->order ? int(definition->order) : d;
+  };
+  std::stable_sort(destinations.begin(), destinations.end(),
+    [&](int a, int b) { return order(a) < order(b); });
+  return destinations;
+}
+
+int instrumentTransferModulations(const Instrument* source, Instrument* target) {
+  if (source->type == InstrumentType::none || target->type == InstrumentType::none) return 0;
+  const auto oldTargets = orderedModulationTargets(source);
+  const auto newTargets = orderedModulationTargets(target);
+  int adjusted = 0;
+  for (int i = 0; i < 4; ++i) {
+    const Modulation saved = source->modulation[i];
+    Modulation& modulation = target->modulation[i];
+    modulation = saved;
+    modulation.destination = 0;
+    if (!saved.destination) continue;
+    const int shared = sharedModulationTarget(source, saved.destination);
+    if (shared >= 0) {
+      for (int d = 1; d <= getInstrumentFunctions(target->type).modDestinationsCount + genericModTotalCount; ++d)
+        if (sharedModulationTarget(target, d) == shared &&
+            modulationSequenceDestinationAllowed(target, &modulation, d)) {
+          modulation.destination = d;
+          break;
+        }
+      if (!modulation.destination) ++adjusted;
+      continue;
+    }
+    const int generic = instrumentGenericModDestination(source->type, saved.destination);
+    const int sameTarget = getInstrumentFunctions(target->type).modDestinationsCount + 1 + generic;
+    if (generic >= genericModFMBrightness &&
+        modulationSequenceDestinationAllowed(target, &modulation, sameTarget)) {
+      modulation.destination = sameTarget;
+      continue;
+    }
+    const auto previous = std::find(oldTargets.begin(), oldTargets.end(), saved.destination);
+    if (previous != oldTargets.end() && !newTargets.empty()) {
+      int rank = std::min(int(previous - oldTargets.begin()), int(newTargets.size()) - 1);
+      for (; rank >= 0; --rank)
+        if (modulationSequenceDestinationAllowed(target, &modulation, newTargets[rank])) {
+          modulation.destination = newTargets[rank];
+          break;
+        }
+    }
+    ++adjusted;
+  }
+  return adjusted;
 }

@@ -21,6 +21,7 @@ class AudioInputVoice;
 class MMEVoice;
 class MonkSynthVoice;
 class SinteredVoice;
+class Bass808Voice;
 class OPLLVoice;
 class SQ80Voice;
 class SIDVoice;
@@ -31,10 +32,14 @@ class OPLVoice;
 class SimpleChipVoice;
 class AudioCommandQueue;
 struct PreparedInstrumentVoices;
+class TrackAudioVocoder;
 struct MidiRouterState;
+struct MidiRecordEvent;
+enum class MidiRecordMode : uint8_t;
 class AudioMonitor;
 
 constexpr int VOICE_OWNER_COUNT = PROJECT_MAX_VOICE_OWNERS;
+constexpr int AUDIO_INPUT_ROUTE_DELAY_FRAMES = 512;
 
 constexpr int VOICE_MONITOR_SAMPLES = 256;
 
@@ -50,7 +55,10 @@ struct MotionRecordEvent {
   FXId fx;
   uint8_t value;
   uint8_t erase;
+  uint8_t track = 0;
+  uint8_t instrument = EMPTY_VALUE_8;
 };
+constexpr uint8_t motionRecordEraseMidiCC = 2;
 
 // UI-facing copy of the audio state.  The callback never exposes its mutable
 // PlaybackState to the UI.
@@ -65,6 +73,12 @@ struct PlaybackStatus {
   PlaybackLayerStatus layerTracks[PROJECT_MAX_TRACKS][INSTRUMENT_LAYER_COUNT];
   uint8_t trackEnabled[PROJECT_MAX_TRACKS];
   uint8_t isPlaying;
+  uint8_t transportPlaying;
+  BlendError blendError;
+  uint32_t blendErrorCount;
+  // Audio-thread tick counter and the host timestamp of that tick. They are
+  // published with the status snapshot so the UI can follow transport progress
+  // without racing the audio callback.
   uint64_t midiClockTicks;
   uint64_t playbackTickMicros;
 };
@@ -93,6 +107,9 @@ struct ChipNomadState {
   SoundChip* chips[PROJECT_MAX_CHIPS];
   // Dedicated AY instances for Layer lanes. Normal owners remain null.
   SoundChip* layerAYChips[VOICE_OWNER_COUNT];
+  // Includes retiring children until their de-click/release voices finish.
+  uint8_t layerVoiceTrackMask;
+  int voiceOwnerCount;
   int sampleRate;
   float frameSampleCounter;
   StopTransition stopTransition;
@@ -114,13 +131,30 @@ struct ChipNomadState {
   uint32_t insertResetSeen[PROJECT_MAX_TRACKS];
   uint8_t insertValues[PROJECT_MAX_TRACKS][2][8];
   uint8_t insertActive[PROJECT_MAX_TRACKS];
+  uint8_t trackMixMask;
   uint8_t audioInputRoutedTrackMask;
+  uint8_t audioModTrackMask;
+  uint8_t audioWaveTrackMask;
+  uint8_t audioAmplitudeOwners[VOICE_OWNER_COUNT];
+  uint8_t audioCrossOwners[VOICE_OWNER_COUNT];
+  float audioCrossBuffer[VOICE_OWNER_COUNT][128];
+  struct AudioCrossState {
+    float depth, input[2], output[2];
+    uint8_t mode, source;
+  } audioCrossState[VOICE_OWNER_COUNT][4];
+  TrackAudioVocoder* audioVocoders[VOICE_OWNER_COUNT][4];
+  float audioCrossSmoothing, audioCrossDC;
+  uint8_t audioWavePosition;
+  float audioWaveHistory[PROJECT_MAX_TRACKS][64];
+  float audioWaveSamples[PROJECT_MAX_TRACKS][64];
   float* insertBuffer;
   float* audioInputTrackCurrent;
   float* audioInputTrackPrevious;
   int audioInputTrackPreviousFrames;
+  float audioInputRouteDelay[PROJECT_MAX_TRACKS][AUDIO_INPUT_ROUTE_DELAY_FRAMES * 2];
+  int audioInputRoutePosition;
   float* sidechainBuffer;
-  uint8_t sidechainSourceMask, masterSidechainExcludeMask;
+  uint8_t sidechainSourceMask, spatialSidechainSourceMask, masterSidechainExcludeMask;
   float* mixBuffer;
   float* reverbBuffer;
   float* delayBuffer;
@@ -161,6 +195,7 @@ struct ChipNomadState {
   int opllPreviewTrack;
   OPLLVoice* opllVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   SinteredVoice* sinteredVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  Bass808Voice* bass808Voices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   // MIDI-Out active-note tracking, Program/Bank cache, and MIDI-In routing
   // state now live behind the generic MIDI router (see midi/midi_router.h) -
   // one instance per ChipNomadState, so independent engine states (e.g. one
@@ -192,8 +227,10 @@ void chipnomadDestroy(ChipNomadState* state);
 * @param state ChipNomad state
 * @param sampleRate Audio sample rate
 * @param factory Chip factory function, or NULL to use default implementations
+* @param voiceTracks Direct voice tracks to prepare; browser previews need only one
 */
-void chipnomadInitChips(ChipNomadState* state, int sampleRate, ChipFactory factory);
+void chipnomadInitChips(ChipNomadState* state, int sampleRate, ChipFactory factory,
+                       int voiceTracks = PROJECT_MAX_TRACKS);
 bool chipnomadCanSwitchInstrumentLive(InstrumentType type);
 PreparedInstrumentVoices* chipnomadPrepareInstrumentVoices(ChipNomadState* state, InstrumentType type);
 // Install a prepared pool while the audio callback is locked. Takes ownership.
@@ -229,7 +266,14 @@ int chipnomadQueuePlaybackStartPhraseRowFull(ChipNomadState* state, int trackIdx
 int chipnomadQueuePlaybackQueuePhrase(ChipNomadState* state, int trackIdx, int songRow, int chainRow);
 int chipnomadQueuePlaybackStartLiveChain(ChipNomadState* state, int trackIdx, int songRow);
 int chipnomadQueuePlaybackQueueLiveChain(ChipNomadState* state, int trackIdx, int songRow, int urgent);
+// One queued command for all tracks; each uses its own chain end (urgent: phrase
+// end). Empty destination cells stop their track. This is not a global bar clock.
+int chipnomadQueuePlaybackQueueLiveScene(ChipNomadState* state, int songRow, int urgent);
 int chipnomadQueuePlaybackPreviewNote(ChipNomadState* state, int trackIdx, uint8_t note, uint8_t instrument);
+int chipnomadQueueMidiInput(ChipNomadState* state, int track, uint8_t note, uint8_t instrument,
+                            uint8_t velocity, uint64_t timestamp, int record, MidiRecordMode mode);
+int chipnomadConsumeMidiRecordEvent(ChipNomadState* state, MidiRecordEvent* event);
+int chipnomadGetMidiRecordOverflow(ChipNomadState* state);
 // Copies the bounded native patch into the existing audio command queue.
 int chipnomadQueueSimpleChipPreview(ChipNomadState* state,int track,InstrumentType type,const InstrumentSimpleChip* patch);
 int chipnomadQueueFourOpPreview(ChipNomadState* state,int track,InstrumentType type,const InstrumentFourOp* patch);
@@ -277,6 +321,7 @@ void chipnomadSetLiveStickAxes(float leftVertical, float leftHorizontal,
                                float rightVertical, float rightHorizontal);
 void chipnomadSetLiveStickEnabled(int enabled);
 void chipnomadSetMotionRecordMode(int record, int erase);
+void chipnomadSetMidiCCEraseEnabled(int enabled);
 int chipnomadConsumeMotionRecordEvent(MotionRecordEvent* event);
 int chipnomadGetMotionRecordOverflow(void);
 unsigned int chipnomadGetMotionRecordDroppedCount(void);

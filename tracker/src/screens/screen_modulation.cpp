@@ -23,13 +23,18 @@
 #define ROWS_PER_MOD 8
 
 static SelectionItem destinationCategories[8];
-static SelectionItem sourceCategories[4];
+static SelectionItem sourceCategories[5];
 static SelectionItem insertDestinations[16];
+static char insertLabels[16][64];
 static char insertHelpers[16][64];
 static const SelectionItem envelopeSources[] = {{"ADSR", (int)ModulationType::ADSR, NULL, 0}, {"AHD", (int)ModulationType::AHD, NULL, 0}};
 static const SelectionItem lfoSources[] = {{"LFO", (int)ModulationType::LFO, NULL, 0}, {"syncLFO", (int)ModulationType::SLFO, NULL, 0}, {"slowLFO", (int)ModulationType::SlowLFO, NULL, 0}, {"FAST LFO", (int)ModulationType::FLFO, NULL, 0}};
 static const SelectionItem stickSources[] = {{"LINEAR", (int)ModulationType::StickLinear, NULL, 0}, {"RATE", (int)ModulationType::StickRate, NULL, 0}};
 enum { sequencePitchSelection = -10, sequenceVolumeSelection, sequenceGateSelection };
+enum { audioEnvelopeSelection = -20, audioSignalSelection };
+static const SelectionItem audioSources[] = {
+  {"ENV FOLLOWER", audioEnvelopeSelection, NULL, 0}, {"AUDIO", audioSignalSelection, NULL, 0}
+};
 static const SelectionItem sequenceSources[] = {
   {"PITCH", sequencePitchSelection, NULL, 0}, {"VOL", sequenceVolumeSelection, NULL, 0}, {"TRANCE GATE", sequenceGateSelection, NULL, 0}
 };
@@ -47,6 +52,10 @@ static int editedModIndex;
 static int destinationButtonDown;
 
 static void cycleDestination(Instrument* instrument, Modulation* mod, int direction) {
+  if (mod->type == ModulationType::Audio && audioModulationMode(*mod) >= AudioModulationMode::amplitude) {
+    mod->destination = mod->destination ? 0 : 1;
+    return;
+  }
   int previous = mod->destination;
   do {
     cycle8(&mod->destination, direction, 0, instrumentModDestinationMax(instrument->type), 1);
@@ -56,24 +65,43 @@ static void cycleDestination(Instrument* instrument, Modulation* mod, int direct
 static void setModulationType(Modulation* mod, ModulationType type, int modIndex) {
   ModulationType oldType = mod->type;
   mod->type = type;
-  if (oldType == type || (modulationIsLiveStick(oldType) && modulationIsLiveStick(type))) return;
+  if (oldType == type) return;
+  mod->destination = 0;
+  mod->amount = 0;
+  if (modulationIsLiveStick(oldType) && modulationIsLiveStick(type)) return;
   mod->p1 = modulationIsLiveStick(type) ? modIndex : 0;
   mod->p2 = type == ModulationType::StickRate ? 24 : 0;
   mod->p3 = type == ModulationType::ADSR ? 255 :
             ((type == ModulationType::FLFO || type == ModulationType::SlowLFO) ? 0 : (type == ModulationType::SLFO ? 24 : 6));
   mod->p4 = type == ModulationType::SLFO ? 4 : 0;
   mod->p5 = 0;
+  if (type == ModulationType::Audio) {
+    mod->p2 = 16;
+    mod->p3 = 80;
+    mod->p4 = 64;
+  }
 }
 
 static void sourceSelected(int value) {
   Modulation* mod = &chipnomadState->project.instruments[cInstrument].modulation[editedModIndex];
-  if (value >= sequencePitchSelection && value <= sequenceGateSelection) {
+  const Modulation previous = *mod;
+  if (value == audioEnvelopeSelection || value == audioSignalSelection) {
+    setModulationType(mod, ModulationType::Audio, editedModIndex);
+    if (value == audioEnvelopeSelection) mod->p5 = (uint8_t)AudioModulationMode::envelope;
+    else if (audioModulationMode(*mod) == AudioModulationMode::envelope)
+      mod->p5 = (uint8_t)AudioModulationMode::wave;
+  } else if (value >= sequencePitchSelection && value <= sequenceGateSelection) {
     setModulationType(mod, ModulationType::Sequence, editedModIndex);
     mod->p1 = static_cast<uint8_t>(value - sequencePitchSelection);
     mod->p2 = static_cast<uint8_t>(SequenceMode::normal);
     if (mod->p1 == static_cast<uint8_t>(SequenceSource::tranceGate)) sequenceGateDefaults(mod);
   } else {
     setModulationType(mod, static_cast<ModulationType>(value), editedModIndex);
+  }
+  if ((mod->type == ModulationType::Audio && previous.p5 != mod->p5) ||
+      (mod->type == ModulationType::Sequence && previous.p1 != mod->p1)) {
+    mod->destination = 0;
+    mod->amount = 0;
   }
   projectModified = 1;
   screenSetup(&screenModulation, cInstrument);
@@ -87,8 +115,12 @@ static void openSourcePopup(int modIndex) {
   sourceCategories[1] = {"LFO", -1, lfoSources, 4};
   sourceCategories[2] = {"STICKS", -1, stickSources, 2};
   sourceCategories[3] = {"SEQUENCE", -1, sequenceSources, 3};
-  selectionPopupSetup("SOURCE", sourceCategories, 4,
-    (int)chipnomadState->project.instruments[cInstrument].modulation[modIndex].type,
+  sourceCategories[4] = {"TRK AUDIO", -1, audioSources, 2};
+  const auto& mod = chipnomadState->project.instruments[cInstrument].modulation[modIndex];
+  selectionPopupSetup("SOURCE", sourceCategories, 5,
+    mod.type == ModulationType::Audio
+      ? (audioModulationMode(mod) == AudioModulationMode::envelope ? audioEnvelopeSelection : audioSignalSelection)
+      : (int)mod.type,
     sourceSelected, sourceCancelled);
   screenSetup(&screenSelectionPopup, 0);
 }
@@ -111,6 +143,7 @@ static const char* modulationParameterName(ModulationType type, int parameter) {
   static const char* stick[] = {"Axis", "", "", "", ""};
   static const char* stickRate[] = {"Axis", "Ticks", "", "", ""};
   static const char* sequence[] = {"Source", "Mode", "", "", ""};
+  static const char* audio[] = {"Track", "Attack", "Release", "Sensitivity", "Mode"};
   const char* const* names = lfo;
   if (type == ModulationType::ADSR) names = adsr;
   else if (type == ModulationType::AHD) names = ahd;
@@ -120,6 +153,7 @@ static const char* modulationParameterName(ModulationType type, int parameter) {
   else if (type == ModulationType::StickLinear) names = stick;
   else if (type == ModulationType::StickRate) names = stickRate;
   else if (type == ModulationType::Sequence) names = sequence;
+  else if (type == ModulationType::Audio) names = audio;
   return names[parameter];
 }
 
@@ -132,6 +166,16 @@ static void openDestinationPopup(int modIndex) {
   Instrument* instrument = &chipnomadState->project.instruments[cInstrument];
   InstrumentFunctions functions = getInstrumentFunctions(instrument->type);
   editedModIndex = modIndex;
+  const auto& modulation = instrument->modulation[modIndex];
+  const auto mode = audioModulationMode(modulation);
+  if (modulation.type == ModulationType::Audio && mode >= AudioModulationMode::amplitude) {
+    static SelectionItem destinations[2];
+    destinations[0] = {"OFF", 0, NULL, 0};
+    destinations[1] = {"OUTPUT", 1, NULL, 0};
+    selectionPopupSetup("DESTINATION", destinations, 2, modulation.destination, destinationSelected, destinationCancelled);
+    screenSetup(&screenSelectionPopup, 0);
+    return;
+  }
   int engineDestinationCount = 0;
   for (int i = 0; i <= functions.modDestinationsCount; ++i)
     if (modulationSequenceDestinationAllowed(instrument, &instrument->modulation[modIndex], i))
@@ -182,8 +226,11 @@ static void openDestinationPopup(int modIndex) {
     const auto& d = insertDescriptor(c.module);
     if (!insertParameterModulatable(c.module, i % 8, c.values[0])) continue;
     snprintf(insertHelpers[i],sizeof(insertHelpers[i]),"F%d%d TF%d %s: %s",i/8+1,i%8+1,i/8+1,d.name,i%8<d.count?d.parameters[i%8].name:"Inactive");
+    const char* parameter = d.parameters[i % 8].name;
+    if (strlen(parameter) > 14) parameter = d.parameters[i % 8].label;
+    snprintf(insertLabels[i], sizeof(insertLabels[i]), "F%d%d %s", i / 8 + 1, i % 8 + 1, parameter);
     int destination=firstGeneric+genericModFirstInsert+i;
-    insertDestinations[insertCount++]={instrumentModDestinationName(instrument->type,destination),destination,NULL,0,insertHelpers[i]};
+    insertDestinations[insertCount++]={insertLabels[i],destination,NULL,0,insertHelpers[i]};
   }
   destinationCategories[categoryCount++]={"INSERT FX",-1,insertDestinations,insertCount};
   selectionPopupSetup("DESTINATION", destinationCategories, categoryCount,
@@ -256,6 +303,7 @@ static const char* modTypeName(ModulationType type) {
     case ModulationType::StickLinear: return "STKLIN";
     case ModulationType::StickRate: return "STKRAT";
     case ModulationType::Sequence: return "SEQ";
+    case ModulationType::Audio: return "AUDIO";
     default:      return "?   ";
   }
 }
@@ -330,6 +378,13 @@ static const char* paramLabel(const Modulation* mod, int paramIdx) {
       if (paramIdx == 0) return "Axis";
       if (paramIdx == 1) return "Ticks";
       break;
+    case ModulationType::Audio: {
+      static const char* labels[] = {"Track", "Atk", "Rel", "Sens", "Mode"};
+      const auto mode = audioModulationMode(*mod);
+      if ((paramIdx == 1 || paramIdx == 2) && mode != AudioModulationMode::envelope &&
+          !(paramIdx == 2 && mode == AudioModulationMode::vocoder)) return "--";
+      return paramIdx < 5 ? labels[paramIdx] : NULL;
+    }
     case ModulationType::Sequence:
       if (mod->p1 == static_cast<uint8_t>(SequenceSource::tranceGate)) {
         static const char* labels[] = {"Motif", "Rate", "Length", "Trigger", "Accents"};
@@ -358,6 +413,7 @@ static int paramCount(const Modulation* mod) {
     case ModulationType::FLFO: return mod->p1 == static_cast<uint8_t>(LFOShape::wavetable) ? 4 : 3;
     case ModulationType::StickLinear: return 1;
     case ModulationType::StickRate: return 2;
+    case ModulationType::Audio: return audioModulationMode(*mod) == AudioModulationMode::envelope ? 4 : 5;
     case ModulationType::Sequence:
       return mod->p1 == static_cast<uint8_t>(SequenceSource::tranceGate) ? 5 : 2;
     default:      return 0;
@@ -417,7 +473,10 @@ static void hint(const Modulation* mod, int modRow) {
     case 3: {
       char motif[32];
       insertDescribe(motif, sizeof(motif), insertTranceGate, 0, sequenceGatePattern(mod));
-      screenMessage(0, "Motif: %s", motif);
+      if (sequenceGatePattern(mod) >= tranceGateUserFirst)
+        screenMessage(0, "%s  EDIT x2: AY wave", motif);
+      else
+        screenMessage(0, "Motif: %s", motif);
       break;
     }
     case 4: screenMessage(0, "Rate %s", rateNames[rate > 14 ? 14 : rate]); break;
@@ -444,6 +503,10 @@ static bool valueBar(const Modulation* mod, int modRow, float* position, bool* b
     case ModulationType::AHD:
       *position = (&mod->p1)[paramIdx] / 255.0f;
       return true;
+    case ModulationType::Audio:
+      *position = (&mod->p1)[paramIdx] / 255.0f;
+      return paramIdx == 3 || (paramIdx > 0 && paramIdx < 3 && audioModulationMode(*mod) == AudioModulationMode::envelope) ||
+        (paramIdx == 2 && audioModulationMode(*mod) == AudioModulationMode::vocoder);
     case ModulationType::LFO:
     case ModulationType::SlowLFO:
       *position = mod->p3 / 255.0f;
@@ -480,12 +543,16 @@ static void drawCursor(int col, int row) {
                                       mod->p1 == static_cast<uint8_t>(SequenceSource::tranceGate) ? "TGATE" : modTypeName(mod->type))); break;
     case 1: {
       Instrument* inst = &chipnomadState->project.instruments[cInstrument];
-      gfxCursor(valX, y, strlen(instrumentModDestinationName(inst->type, mod->destination)));
+      gfxCursor(valX, y, strlen(instrumentModDestinationNameForInstrument(inst, mod->destination)));
       break;
     }
     case 2: gfxCursor(valX, y, 2); break; // Amt
     default:
-      if (((modulationIsTickLFO(mod->type) || mod->type == ModulationType::FLFO) && (modRow - 3) <= 1) ||
+      if (mod->type == ModulationType::Audio && modRow == 3) {
+        gfxCursor(valX, y, 7);
+      } else if (mod->type == ModulationType::Audio && modRow == 7) {
+        gfxCursor(valX, y, strlen(audioModulationModeName(audioModulationMode(*mod))));
+      } else if (((modulationIsTickLFO(mod->type) || mod->type == ModulationType::FLFO) && (modRow - 3) <= 1) ||
           (mod->type == ModulationType::FLFO && modRow == 5) ||
           ((mod->type == ModulationType::StickLinear || mod->type == ModulationType::StickRate) &&
            modRow == 3)) {
@@ -511,7 +578,7 @@ static void drawField(int col, int row, CellState state) {
 
   // The selected field's label lights up with its value. ModN is a title.
   if (modRow == 0) {
-    gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.textValue : appSettings.colorScheme.textTitles);
+    gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.cursor : appSettings.colorScheme.textTitles);
     gfxPrintf(labelX, y, "Mod%d", modIdx + 1);
   } else if (modRow <= 2) {
     fieldDrawLabel(labelX, y, modRow == 1 ? "Dest" : "Amt", state);
@@ -522,14 +589,19 @@ static void drawField(int col, int row, CellState state) {
   switch (modRow) {
     case 0: // Type (on header row)
       gfxClearRect(valX, y, 8, 1);
-      gfxPrint(valX, y, mod->type == ModulationType::Sequence &&
-                         mod->p1 == static_cast<uint8_t>(SequenceSource::tranceGate) ? "TGATE" : modTypeName(mod->type));
+      gfxPrint(valX, y, mod->type == ModulationType::Audio
+        ? (audioModulationMode(*mod) == AudioModulationMode::envelope ? "ENV FLW" : "AUDIO")
+        : mod->type == ModulationType::Sequence &&
+          mod->p1 == static_cast<uint8_t>(SequenceSource::tranceGate) ? "TGATE" : modTypeName(mod->type));
       break;
     case 1: // Destination
-      gfxClearRect(valX, y, 8, 1);
+      gfxClearRect(valX, y, COL_RIGHT_X - COL_LEFT_VAL, 1);
       {
         Instrument* inst = &chipnomadState->project.instruments[cInstrument];
-        gfxPrint(valX, y, instrumentModDestinationName(inst->type, mod->destination));
+        const auto mode = audioModulationMode(*mod);
+        gfxPrint(valX, y, mod->type == ModulationType::Audio && mod->destination && mode >= AudioModulationMode::amplitude
+          ? "OUTPUT"
+          : instrumentModDestinationNameForInstrument(inst, mod->destination));
       }
       break;
     case 2: // Amount
@@ -549,6 +621,7 @@ static void drawField(int col, int row, CellState state) {
       gfxSetFgColor(fieldValueColor(state));
       gfxClearRect(valX, y, 3 + kFieldBarWidth, 1);
       const bool named = ((modulationIsTickLFO(mod->type) || mod->type == ModulationType::FLFO) && paramIdx <= 1) ||
+        (mod->type == ModulationType::Audio && (paramIdx == 0 || paramIdx == 4)) ||
         ((mod->type == ModulationType::StickLinear || mod->type == ModulationType::StickRate) && paramIdx == 0) ||
         (mod->type == ModulationType::Sequence &&
          (mod->p1 == static_cast<uint8_t>(SequenceSource::tranceGate) ? paramIdx == 3 : true));
@@ -557,6 +630,12 @@ static void drawField(int col, int row, CellState state) {
       if (mod->type == ModulationType::AHD || mod->type == ModulationType::ADSR) {
         uint8_t* params = &mod->p1;
         gfxPrint(valX, y, byteToHex(params[paramIdx]));
+      } else if (mod->type == ModulationType::Audio) {
+        if (paramIdx == 0) gfxPrintf(valX, y, "Track %u", (unsigned)mod->p1 + 1);
+        else if (paramIdx == 4) gfxPrint(valX, y, audioModulationModeName(audioModulationMode(*mod)));
+        else if ((paramIdx == 1 || paramIdx == 2) && audioModulationMode(*mod) != AudioModulationMode::envelope &&
+                 !(paramIdx == 2 && audioModulationMode(*mod) == AudioModulationMode::vocoder)) gfxPrint(valX, y, "--");
+        else gfxPrint(valX, y, byteToHex((&mod->p1)[paramIdx]));
       } else if (modulationIsTickLFO(mod->type) || mod->type == ModulationType::FLFO) {
         if (paramIdx == 0) {
           gfxPrint(valX, y, lfoShapeName(static_cast<LFOShape>(mod->p1)));
@@ -616,6 +695,19 @@ static int onEdit(int col, int row, enum CellEditAction action) {
         openSourcePopup(modIdx);
         return 0;
       }
+      if (mod->type == ModulationType::Audio) {
+        const bool up = action == CellEditAction::increase || action == CellEditAction::increaseBig;
+        const bool down = action == CellEditAction::decrease || action == CellEditAction::decreaseBig;
+        if ((up && audioModulationMode(*mod) == AudioModulationMode::envelope) ||
+            (down && audioModulationMode(*mod) != AudioModulationMode::envelope)) {
+          mod->p5 = (uint8_t)(up ? AudioModulationMode::wave : AudioModulationMode::envelope);
+          mod->destination = 0;
+          mod->amount = 0;
+          screenFullRedraw(&screenData);
+          handled = 1;
+          break;
+        }
+      }
       handled = edit8noLast(action, &type, 1, 0, static_cast<uint8_t>(ModulationType::totalCount) - 1);
       if (type == static_cast<uint8_t>(ModulationType::StickVelocity)) {
         type = oldType < type ? static_cast<uint8_t>(ModulationType::StickRate)
@@ -665,6 +757,37 @@ static int onEdit(int col, int row, enum CellEditAction action) {
             screenMessage(0, "%s %hhu ticks", fullName, params[paramIdx]);
           }
         }
+      } else if (mod->type == ModulationType::Audio) {
+        if (paramIdx == 4) {
+          const auto previous = audioModulationMode(*mod);
+          const auto type = chipnomadState->project.instruments[cInstrument].type;
+          handled = edit8noLast(action, &mod->p5, 1, 0,
+            audioModulationModeSupported(type, AudioModulationMode::ring)
+              ? (uint8_t)AudioModulationMode::totalCount - 1 : 1);
+          if (mod->p5 == 0) mod->p5 = (uint8_t)AudioModulationMode::wave;
+          if (!audioModulationModeValid(mod->p5))
+            mod->p5 = (uint8_t)(previous < AudioModulationMode::diode
+              ? AudioModulationMode::diode : AudioModulationMode::ring);
+          if (handled && audioModulationMode(*mod) != previous) {
+            const auto mode = audioModulationMode(*mod);
+            if (mode >= AudioModulationMode::amplitude) mod->destination = 1;
+            screenMessage(0, "%s%s", audioModulationModeName(mode),
+              mode == AudioModulationMode::wave ? ": 8-sample control; CPU heavy" : "");
+            screenFullRedraw(&screenData);
+          }
+        } else if ((paramIdx == 1 || paramIdx == 2) && audioModulationMode(*mod) != AudioModulationMode::envelope &&
+                   !(paramIdx == 2 && audioModulationMode(*mod) == AudioModulationMode::vocoder)) {
+          screenMessage(MESSAGE_TIME, "ENV: Attack/Release; VOCODER: Release");
+          handled = 1;
+        } else {
+          uint8_t* parameter = &mod->p1 + paramIdx;
+          handled = edit8noLast(action, parameter, paramIdx == 0 ? 1 : 16, 0,
+            paramIdx == 0 ? chipnomadState->project.tracksCount - 1 : 255);
+          if (handled && (paramIdx == 1 || paramIdx == 2))
+            screenMessage(0, "%s %.1f ms", paramIdx == 1 ? "Attack" : "Release",
+              modulationAudioTimeSeconds(*parameter) * 1000.0f);
+          else if (handled && paramIdx == 3) screenMessage(0, "Sensitivity %.2fx", *parameter / 64.0f);
+        }
       } else if (modulationIsTickLFO(mod->type) || mod->type == ModulationType::FLFO) {
         if (paramIdx == 0) {
           handled = edit8noLast(action, &mod->p1, 1, 0, static_cast<uint8_t>(LFOShape::totalCount) - 1);
@@ -704,9 +827,9 @@ static int onEdit(int col, int row, enum CellEditAction action) {
       } else if (mod->type == ModulationType::Sequence) {
         if (mod->p1 == static_cast<uint8_t>(SequenceSource::tranceGate)) {
           uint8_t value;
-          if (paramIdx == 0) { value = sequenceGatePattern(mod); handled = edit8noLast(action, &value, 1, 0, 63); if (handled) sequenceGateSetPattern(mod, value); }
+          if (paramIdx == 0) { value = sequenceGatePattern(mod); handled = edit8noLast(action, &value, 1, 0, tranceGateUserFirst + tranceGateUserCount - 1); if (handled) sequenceGateSetPattern(mod, value); }
           else if (paramIdx == 1) { value = sequenceGateRate(mod); handled = edit8noLast(action, &value, 1, 0, 14); if (handled) sequenceGateSetRate(mod, value); }
-          else if (paramIdx == 2) { value = sequenceGateLength(mod); handled = edit8noLast(action, &value, 1, 1, 16); if (handled) sequenceGateSetLength(mod, value); }
+          else if (paramIdx == 2) { value = sequenceGateLength(mod); handled = edit8noLast(action, &value, 1, 1, tranceGatePatternLengthLimit(sequenceGatePattern(mod))); if (handled) sequenceGateSetLength(mod, value); }
           else if (paramIdx == 3) { value = static_cast<uint8_t>(sequenceGateTrigger(mod)); handled = edit8noLast(action, &value, 1, 0, static_cast<uint8_t>(SequenceGateTrigger::totalCount) - 1); if (handled) sequenceGateSetTrigger(mod, static_cast<SequenceGateTrigger>(value)); }
           else if (paramIdx == 4) { value = sequenceGateAccents(mod); handled = edit8noLast(action, &value, 1, 0, 16); if (handled) sequenceGateSetAccents(mod, value); }
         } else if (paramIdx == 0) {
@@ -728,6 +851,17 @@ static void fullRedraw(void) {
 }
 
 static int onInput(int isKeyDown, int keys, int tapCount) {
+  if (isKeyDown && keys == keyEdit && tapCount == 2 && getModRow(screenData.cursorRow) == 3) {
+    const Modulation& mod = chipnomadState->project.instruments[cInstrument].modulation[
+        getModIndex(screenData.cursorCol, screenData.cursorRow)];
+    uint8_t pattern = sequenceGatePattern(&mod);
+    if (mod.type == ModulationType::Sequence &&
+        mod.p1 == static_cast<uint8_t>(SequenceSource::tranceGate) &&
+        pattern >= tranceGateUserFirst && pattern < tranceGateUserFirst + tranceGateUserCount) {
+      screenAYWavetableOpen(pattern - tranceGateUserFirst, &screenModulation);
+      return 1;
+    }
+  }
   if (getModRow(screenData.cursorRow) == 1) {
     Instrument* instrument = &chipnomadState->project.instruments[cInstrument];
     Modulation* mod = &instrument->modulation[getModIndex(screenData.cursorCol, screenData.cursorRow)];

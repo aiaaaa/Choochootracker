@@ -70,15 +70,21 @@ $(TARGET): $(OBJECTS) $(WINDOWS_ICON)
 
 NATIVE_SCREENSHOT_OBJECT = $(BUILD)/obj/tests/native_chip_ui.o
 NATIVE_SCREENSHOT_TARGET = $(BUILD)/native-chip-screenshots$(OUTPUT_EXT)
+NATIVE_SCREENSHOT_GFX_OBJECT = $(BUILD)/obj/tests/corelib_gfx_bmp_stream.o
+NATIVE_SCREENSHOT_OBJECTS = $(filter-out $(call object_for,platforms/shared/main.cpp) $(call object_for,platforms/sdl2/corelib_gfx.cpp),$(OBJECTS)) $(NATIVE_SCREENSHOT_GFX_OBJECT) $(NATIVE_SCREENSHOT_OBJECT)
 
 $(NATIVE_SCREENSHOT_OBJECT): tests/native_chip_ui.cpp $(HEADER_STAMP) Makefile.windows Makefile.common
 	@mkdir -p $(dir $@)
-	@$(CXX) $(CFLAGS) -Itests -c $< -o $@
+	@$(CXX) $(CFLAGS) -Itests -DBMP_STREAM_TEST -c $< -o $@
+
+$(NATIVE_SCREENSHOT_GFX_OBJECT): platforms/sdl2/corelib_gfx.cpp $(HEADER_STAMP) Makefile.windows Makefile.common
+	@mkdir -p $(dir $@)
+	@$(CXX) $(CFLAGS) -DBMP_STREAM_TEST -c $< -o $@
 
 .PHONY: native-chip-screenshots
-native-chip-screenshots: $(filter-out $(call object_for,platforms/shared/main.cpp),$(OBJECTS)) $(NATIVE_SCREENSHOT_OBJECT)
-	@$(file >$(BUILD)/native-chip-screenshots-objects.rsp,$(subst $(space),$(newline),$(filter-out $(call object_for,platforms/shared/main.cpp),$(OBJECTS)) $(NATIVE_SCREENSHOT_OBJECT)))
-	$(CXX) $(WINDOWS_CFLAGS) @$(BUILD)/native-chip-screenshots-objects.rsp $(XTRA_LIBS) -o $(NATIVE_SCREENSHOT_TARGET)
+native-chip-screenshots: $(NATIVE_SCREENSHOT_OBJECTS)
+	@$(file >$(BUILD)/native-chip-screenshots-objects.rsp,$(subst $(space),$(newline),$(NATIVE_SCREENSHOT_OBJECTS)))
+	$(CXX) $(WINDOWS_CFLAGS) @$(BUILD)/native-chip-screenshots-objects.rsp $(XTRA_LIBS) -Wl,--wrap=fopen,--wrap=audioSetup,--wrap=audioPause -o $(NATIVE_SCREENSHOT_TARGET)
 
 # Docker-based Windows build (internal target)
 .PHONY: .windows-docker
@@ -93,6 +99,7 @@ native-chip-screenshots: $(filter-out $(call object_for,platforms/shared/main.cp
 		-DDESKTOP_BUILD -D__USE_MINGW_ANSI_STDIO=1 -D__WINDOWS_MM__ \
 		-o $(BUILD)/choochootracker.exe
 	cp /opt/SDL2/x86_64-w64-mingw32/bin/SDL2.dll $(BUILD)/
+		cp "$$($(CC) -print-file-name=libwinpthread-1.dll)" $(BUILD)/
 
 # Windows deployment using Docker
 .PHONY: windows-deploy
@@ -105,6 +112,6 @@ windows-deploy:
 	@mkdir -p ../../releases
 	@cp -r packaging/common/* $(BUILD)/
 	@cp packaging/windows/README.txt $(BUILD)/
-	@cd $(BUILD) && zip -r ChooChooTracker-$$(date +%Y-%m-%d)-$(VERSION)-Windows.zip choochootracker.exe SDL2.dll $(COMMON_DATA_DIRS) README.txt
+	@cd $(BUILD) && zip -r ChooChooTracker-$$(date +%Y-%m-%d)-$(VERSION)-Windows.zip choochootracker.exe SDL2.dll libwinpthread-1.dll $(COMMON_DATA_DIRS) README.txt
 	@mv $(BUILD)/ChooChooTracker-*-Windows.zip ../../releases/
 	@echo "Windows package created in ../../releases/"
