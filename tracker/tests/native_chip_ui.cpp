@@ -3281,19 +3281,28 @@ int main(int argc,char** argv){
     chipnomadDestroy(chipnomadState);SDL_Quit();return 0;
   }
   if(argc==3 && !strcmp(argv[2],"--song-empty-cut-only")) {
-    for(bool keyboard:{false,true}) {
+#ifdef DESKTOP_BUILD
+    const bool inputModes[] = {false, true};
+#else
+    const bool inputModes[] = {false};
+#endif
+    for(bool keyboard:inputModes) {
+      (void)keyboard;
     auto& song=chipnomadState->project.song;
     for(int row=0;row<PROJECT_MAX_LENGTH;++row)
       for(int col=0;col<PROJECT_MAX_TRACKS;++col) song[row][col]=(row+col)%PROJECT_MAX_CHAINS;
     resetCopyBuffers();
     *pSongRow=*pSongTrack=0;
     screenSetup(&screenSong,0);appDraw();
+#ifdef DESKTOP_BUILD
     if(keyboard) require(songKeyJazzHandleRawKey({InputDeviceType::keyboard,SDLK_ESCAPE},1),"enable Song key jazz");
+#endif
     for(int pass=0;pass<2;++pass) {
       key(1,keyShift|keyOpt);key(0,0);
       key(1,keyRight);key(0,0);
       key(1,keyDown);key(0,0);
       key(1,keyDown);key(0,0);
+#ifdef DESKTOP_BUILD
       if(keyboard) {
         SDL_SetModState(KMOD_CTRL);
         require(songKeyJazzHandleRawKey({InputDeviceType::keyboard,SDLK_x},1),"Ctrl+X handled");
@@ -3301,7 +3310,9 @@ int main(int argc,char** argv){
         key(1,keyUp);key(0,0);
         key(1,keyUp);key(0,0);
         key(1,keyLeft);key(0,0);
-      } else { key(1,keyOpt|keyEdit);key(0,0); }
+      } else
+#endif
+      { key(1,keyOpt|keyEdit);key(0,0); }
       require(*pSongRow==0&&*pSongTrack==0,"cursor at selection start for next cut");
       require(song[0][0]==(pass?3:EMPTY_VALUE_16),"first cut clears; second removes the empty gap");
     }
@@ -3310,7 +3321,9 @@ int main(int argc,char** argv){
     require(song[PROJECT_MAX_LENGTH-1][0]==EMPTY_VALUE_16,"shifted bottom is empty");
     require(pasteSong(3,10)==3,"empty cut retains the three-row clipboard");
     require(song[10][3]==0&&song[12][4]==3,"original chains remain pasteable");
+#ifdef DESKTOP_BUILD
     if(keyboard) require(songKeyJazzHandleRawKey({InputDeviceType::keyboard,SDLK_ESCAPE},1),"disable Song key jazz");
+#endif
     }
     capture("song-empty-cut");
     printf("Song OPT+EDIT and Ctrl+X cut content then remove an empty rectangle without losing clipboard\n");
